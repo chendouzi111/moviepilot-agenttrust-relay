@@ -14,5 +14,7 @@ services:
       RELAY_WX_TEMPLATE_ID: ${RELAY_WX_TEMPLATE_ID}
       RELAY_WX_STATE: ${RELAY_WX_STATE:-trial}
       RELAY_WX_MOCK: "0"
+      RELAY_ADMIN_PASSWORD: ${RELAY_ADMIN_PASSWORD}
+      RELAY_COOKIE_SECURE: "1"
     volumes:
       - ./data:/data

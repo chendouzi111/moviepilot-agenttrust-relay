@@ -131,12 +131,20 @@ docker pull ghcr.io/chendouzi111/relay-gateway:latest
 核心步骤：
 
 1. 准备一台有公网 IP 的服务器 + 域名 + HTTPS 证书。
-2. 把 `gateway/` 上传到 `/opt/relay-gateway`，写入 `.env`（`RELAY_WX_APPID`、`RELAY_WX_SECRET`、`RELAY_WX_TEMPLATE_ID`、`RELAY_WX_STATE`）。
+2. 把 `gateway/` 上传到 `/opt/relay-gateway`，写入 `.env`（`RELAY_WX_APPID`、`RELAY_WX_SECRET`、`RELAY_WX_TEMPLATE_ID`、`RELAY_WX_STATE`、`RELAY_PUBLIC_BASE_URL`、`RELAY_ADMIN_PASSWORD`；compose 的 environment 需把 `RELAY_ADMIN_PASSWORD` 传入容器）。
 3. `docker compose up -d --build`（容器监听 `127.0.0.1:18787`）。
 4. 配置 Nginx 反代（参考 `gateway/nginx-relay.conf`）。
 5. 验证：`curl https://relay.example.com/api/relay/healthz` → `{"ok":true,"sites_online":1}`。
 
 详细步骤见 [docs/deploy.md](docs/deploy.md)。
+
+### 网关管理页
+
+- 访问 `https://<域名>/admin`，用 `RELAY_ADMIN_PASSWORD` 登录（无默认口令，未配置则管理接口返回 503）。
+- 默认小程序配置（AppID / AppSecret / 模板 ID / 跳转版本 / 公开地址 / 新站点默认授权状态）保存在数据库，AppSecret 使用 XSalsa20-Poly1305 加密，主密钥在 `/data/master.key`（600）或 `RELAY_MASTER_KEY`。
+- 站点管理：站点名称必填且全局唯一；站点级授权 `待授权/已授权/已禁止`；默认配置授权可改；每站点绑定微信用户上限默认 1；可开启自定义小程序并配置该站点专属 AppID/AppSecret/模板。
+- openid 级授权：可对已绑定微信号单独设为跟随站点 / 允许 / 禁止。
+- 登录会话为 HttpOnly + Secure + SameSite=Strict 签名 Cookie，12 小时过期；写操作需要 CSRF token；同一 IP 连续失败 5 次锁定 10 分钟。
 
 ## 隐私与安全
 

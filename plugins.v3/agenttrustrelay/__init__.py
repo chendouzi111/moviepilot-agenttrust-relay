@@ -46,7 +46,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联中转"
     plugin_desc = "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.1.1"
+    plugin_version = "1.1.2"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -269,6 +269,8 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
             return {"success": False, "message": "暂不可用"}
         if not (self._enabled and self._gateway_url):
             return {"success": False, "message": "插件未启用或未配置 Gateway 地址"}
+        if not str(self._site_name or "").strip():
+            return {"success": False, "message": "站点名称不能为空，请在插件配置中填写站点显示名称"}
         if not self._devices and self._core is not None and not self._core.connected:
             # 首次配对需要 Connector 在线注册站点
             return {"success": False, "message": "连接器尚未连上 Gateway，请稍后重试"}

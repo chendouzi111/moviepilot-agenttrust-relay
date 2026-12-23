@@ -12,6 +12,7 @@ The Gateway never sees MP credentials, JWTs, chat text, subscriptions or notific
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -24,8 +25,9 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 import qrcode
 import qrcode.image.svg
-from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from nacl.secret import SecretBox
 
 DB_PATH = os.environ.get("RELAY_DB", os.path.join(os.path.dirname(__file__), "relay.db"))
 WX_APPID = os.environ.get("RELAY_WX_APPID", "")
@@ -37,7 +39,13 @@ PUBLIC_BASE_URL = os.environ.get("RELAY_PUBLIC_BASE_URL", "https://relay.example
 SESSION_TTL = int(os.environ.get("RELAY_SESSION_TTL", str(30 * 24 * 3600)))
 PAIR_TTL = int(os.environ.get("RELAY_PAIR_TTL", "120"))
 REQ_TIMEOUT = float(os.environ.get("RELAY_REQ_TIMEOUT", "90"))
+ADMIN_PASSWORD = os.environ.get("RELAY_ADMIN_PASSWORD", "")
+ADMIN_COOKIE_SECURE = os.environ.get("RELAY_COOKIE_SECURE", "1") not in ("0", "false", "no")
 LABEL = "MoviePilot Relay"
+MASTER_KEY_FILE = os.environ.get("RELAY_MASTER_KEY_FILE", os.path.join(os.path.dirname(DB_PATH), "master.key"))
+_MASTER_KEY: Optional[bytes] = None
+_WX_TOKENS: Dict[str, Tuple[str, float]] = {}
+_ADMIN_FAILS: Dict[str, Tuple[int, float]] = {}
 
 _lock = threading.RLock()
 _conn: Optional[sqlite3.Connection] = None
@@ -58,6 +66,80 @@ def _db() -> sqlite3.Connection:
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.execute("PRAGMA synchronous=NORMAL")
     return _conn
+
+
+def _master_key() -> bytes:
+    global _MASTER_KEY
+    if _MASTER_KEY is not None:
+        return _MASTER_KEY
+    env = os.environ.get("RELAY_MASTER_KEY", "").strip()
+    if env:
+        _MASTER_KEY = base64.b64decode(env)
+        return _MASTER_KEY
+    try:
+        with open(MASTER_KEY_FILE, "r") as f:
+            _MASTER_KEY = base64.b64decode(f.read().strip())
+            return _MASTER_KEY
+    except Exception:
+        pass
+    key = secrets.token_bytes(32)
+    try:
+        os.makedirs(os.path.dirname(MASTER_KEY_FILE), exist_ok=True)
+        fd = os.open(MASTER_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(base64.b64encode(key).decode("ascii"))
+    except Exception:
+        pass
+    _MASTER_KEY = key
+    return key
+
+
+def enc_secret(text: str) -> str:
+    if not text:
+        return ""
+    box = SecretBox(_master_key())
+    return base64.b64encode(box.encrypt(text.encode("utf-8"))).decode("ascii")
+
+
+def dec_secret(blob: str) -> str:
+    if not blob:
+        return ""
+    try:
+        return SecretBox(_master_key()).decrypt(base64.b64decode(blob)).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _add_col(db: sqlite3.Connection, table: str, col: str, decl: str) -> None:
+    cols = [r[1] for r in db.execute(f"PRAGMA table_info({table})").fetchall()]
+    if col not in cols:
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
+def setting_get(key: str, default: str = "") -> str:
+    row = db_row("SELECT value, encrypted FROM settings WHERE key=?", (key,))
+    if not row:
+        return default
+    return dec_secret(row["value"]) if row["encrypted"] else str(row["value"] or "")
+
+
+def setting_set(key: str, value: str, encrypted: bool = False) -> None:
+    stored = enc_secret(value) if encrypted else value
+    db_run(
+        "INSERT INTO settings(key, value, encrypted, updated_at) VALUES(?,?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, encrypted=excluded.encrypted, updated_at=excluded.updated_at",
+        (key, stored, 1 if encrypted else 0, time.time()),
+    )
+
+
+def audit(actor: str, action: str, detail: Any = "") -> None:
+    try:
+        db_run(
+            "INSERT INTO admin_audit(ts, actor, action, detail) VALUES(?,?,?,?)",
+            (time.time(), actor, action, json.dumps(detail, ensure_ascii=False)[:2000] if not isinstance(detail, str) else detail[:2000]),
+        )
+    except Exception:
+        pass
 
 
 def init_db() -> None:
@@ -102,8 +184,47 @@ def init_db() -> None:
                 used INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS settings(
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                encrypted INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL
+            );
+            CREATE TABLE IF NOT EXISTS admin_audit(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT ''
+            );
             """
         )
+        for col, decl in [
+            ("max_openids", "INTEGER NOT NULL DEFAULT 1"),
+            ("custom_wx_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("wx_appid", "TEXT NOT NULL DEFAULT ''"),
+            ("wx_secret_enc", "TEXT NOT NULL DEFAULT ''"),
+            ("wx_template_id", "TEXT NOT NULL DEFAULT ''"),
+            ("wx_state", "TEXT NOT NULL DEFAULT 'trial'"),
+            ("default_auth", "TEXT NOT NULL DEFAULT 'approved'"),
+            ("site_enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ]:
+            _add_col(db, "sites", col, decl)
+        _add_col(db, "memberships", "auth_status", "TEXT NOT NULL DEFAULT 'inherit'")
+        # migrate env defaults into encrypted settings once
+        defaults = {
+            "wx_appid": (WX_APPID, False),
+            "wx_appsecret": (WX_SECRET, True),
+            "wx_template_id": (WX_TEMPLATE_ID, False),
+            "wx_state": (WX_STATE, False),
+            "public_base_url": (PUBLIC_BASE_URL, False),
+            "new_site_auth": ("pending", False),
+        }
+        for key, (value, encrypted) in defaults.items():
+            if not db.execute("SELECT 1 FROM settings WHERE key=?", (key,)).fetchone() and value:
+                setting_set(key, value, encrypted=encrypted)
+        # existing sites from pre-auth versions stay usable
+        db.execute("UPDATE sites SET default_auth='approved' WHERE default_auth IS NULL OR default_auth=''")
 
 
 def db_row(sql: str, params: Tuple[Any, ...] = ()) -> Optional[sqlite3.Row]:
@@ -170,18 +291,71 @@ def site_public_dict(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
-async def wx_code_to_openid(code: str) -> str:
+def wx_default_config() -> Dict[str, str]:
+    return {
+        "appid": setting_get("wx_appid", WX_APPID).strip(),
+        "secret": setting_get("wx_appsecret", WX_SECRET).strip(),
+        "template_id": setting_get("wx_template_id", WX_TEMPLATE_ID).strip(),
+        "state": setting_get("wx_state", WX_STATE).strip() or "trial",
+        "public_base_url": setting_get("public_base_url", PUBLIC_BASE_URL).strip().rstrip("/"),
+    }
+
+
+def site_wx_config(row: sqlite3.Row) -> Tuple[Dict[str, str], bool]:
+    default = wx_default_config()
+    if int(row["custom_wx_enabled"] or 0) and str(row["wx_appid"] or "").strip():
+        return {
+            "appid": str(row["wx_appid"] or "").strip(),
+            "secret": dec_secret(str(row["wx_secret_enc"] or "")).strip(),
+            "template_id": str(row["wx_template_id"] or "").strip(),
+            "state": str(row["wx_state"] or "trial").strip() or "trial",
+            "public_base_url": default["public_base_url"],
+        }, True
+    return default, False
+
+
+def config_for_appid(appid: Optional[str]) -> Tuple[Dict[str, str], Optional[sqlite3.Row]]:
+    appid = str(appid or "").strip()
+    default = wx_default_config()
+    if not appid or (default["appid"] and appid == default["appid"]):
+        return default, None
+    row = db_row("SELECT * FROM sites WHERE custom_wx_enabled=1 AND wx_appid=?", (appid,))
+    if row:
+        cfg, _ = site_wx_config(row)
+        return cfg, row
+    raise HTTPException(status_code=401, detail="unknown miniapp appid")
+
+
+def wx_authorized(openid: str, row: sqlite3.Row) -> bool:
+    if not int(row["site_enabled"] or 1):
+        return False
+    m = db_row("SELECT auth_status FROM memberships WHERE openid=? AND site_id=?", (openid, row["site_id"]))
+    status = str(m["auth_status"] or "inherit") if m else "inherit"
+    if status == "denied":
+        return False
+    if int(row["custom_wx_enabled"] or 0):
+        return True
+    da = str(row["default_auth"] or "pending")
+    if da == "denied":
+        return False
+    if da == "approved":
+        return True
+    return status == "approved"
+
+
+async def wx_code_to_openid(code: str, appid: Optional[str] = None, secret: Optional[str] = None) -> str:
     if WX_MOCK:
         return "mock_" + sha256_hex(code)[:20]
-    if not WX_APPID or not WX_SECRET:
+    cfg = wx_default_config() if not appid else {"appid": appid, "secret": secret or ""}
+    if not cfg["appid"] or not cfg["secret"]:
         raise HTTPException(status_code=503, detail="wechat appid/secret not configured")
     url = "https://api.weixin.qq.com/sns/jscode2session"
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
         resp = await client.get(
             url,
             params={
-                "appid": WX_APPID,
-                "secret": WX_SECRET,
+                "appid": cfg["appid"],
+                "secret": cfg["secret"],
                 "js_code": code,
                 "grant_type": "authorization_code",
             },
@@ -192,39 +366,25 @@ async def wx_code_to_openid(code: str) -> str:
     return str(data["openid"])
 
 
-_wx_access_token = ""
-_wx_access_token_exp = 0.0
-_wx_access_token_lock = asyncio.Lock()
-
-
-async def wx_access_token(force: bool = False) -> str:
-    """获取并缓存小程序 access_token（AppID/AppSecret 只保存在 Gateway）。"""
-    global _wx_access_token, _wx_access_token_exp
-    async with _wx_access_token_lock:
-        now = time.time()
-        if not force and _wx_access_token and now < _wx_access_token_exp - 60:
-            return _wx_access_token
-        if not WX_APPID or not WX_SECRET:
-            raise HTTPException(status_code=503, detail="wechat appid/secret not configured")
-        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-            resp = await client.get(
-                "https://api.weixin.qq.com/cgi-bin/token",
-                params={
-                    "grant_type": "client_credential",
-                    "appid": WX_APPID,
-                    "secret": WX_SECRET,
-                },
-            )
-        data = resp.json()
-        token = str(data.get("access_token") or "")
-        if not token:
-            raise HTTPException(
-                status_code=502,
-                detail="get access_token failed: %s %s" % (data.get("errcode"), data.get("errmsg")),
-            )
-        _wx_access_token = token
-        _wx_access_token_exp = now + int(data.get("expires_in") or 7200)
-        return token
+async def wx_access_token(appid: str, secret: str, force: bool = False) -> str:
+    """获取并缓存小程序 access_token（按 AppID 分开缓存）。"""
+    now = time.time()
+    cached = _WX_TOKENS.get(appid)
+    if cached and not force and cached[1] > now + 60:
+        return cached[0]
+    if not appid or not secret:
+        raise HTTPException(status_code=503, detail="wechat appid/secret not configured")
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        resp = await client.get(
+            "https://api.weixin.qq.com/cgi-bin/token",
+            params={"grant_type": "client_credential", "appid": appid, "secret": secret},
+        )
+    data = resp.json()
+    token = str(data.get("access_token") or "")
+    if not token:
+        raise HTTPException(status_code=502, detail="get access_token failed: %s %s" % (data.get("errcode"), data.get("errmsg")))
+    _WX_TOKENS[appid] = (token, now + int(data.get("expires_in") or 7200))
+    return token
 
 
 def auth_site(x_site_id: Optional[str], x_site_secret: Optional[str]) -> sqlite3.Row:
@@ -261,12 +421,12 @@ async def auth_wx(payload: Dict[str, Any]):
     code = str(payload.get("code") or "").strip()
     if not code:
         raise HTTPException(status_code=400, detail="missing code")
-    openid = await wx_code_to_openid(code)
+    cfg, _ = config_for_appid(payload.get("appid"))
+    openid = await wx_code_to_openid(code, cfg.get("appid"), cfg.get("secret"))
     token = new_session(openid)
     rows = db_all(
         """
-        SELECT s.site_id, s.name, s.pubkey, s.fingerprint, s.created_at, s.last_seen,
-               d.device_id, d.pubkey AS device_pubkey, m.role
+        SELECT s.*, d.device_id, d.pubkey AS device_pubkey, m.role, m.auth_status
         FROM devices d
         JOIN sites s ON s.site_id = d.site_id
         JOIN memberships m ON m.openid = d.openid AND m.site_id = d.site_id
@@ -275,6 +435,9 @@ async def auth_wx(payload: Dict[str, Any]):
         """,
         (openid,),
     )
+    visible = [r for r in rows if wx_authorized(openid, r)]
+    if rows and not visible:
+        raise HTTPException(status_code=403, detail="未授权使用默认小程序配置，请联系管理员")
     sites = [
         {
             "site_id": r["site_id"],
@@ -286,17 +449,17 @@ async def auth_wx(payload: Dict[str, Any]):
             "role": r["role"],
             "online": r["site_id"] in sites_ws,
         }
-        for r in rows
+        for r in visible
     ]
     return {"success": True, "data": {"token": token, "sites": sites}}
 
 
 @app.get("/api/relay/sites")
-async def list_sites(authorization: Optional[str] = Header(None)):
+async def list_sites(authorization: str = Header(None)):
     openid = get_openid(authorization)
     rows = db_all(
         """
-        SELECT s.site_id, s.name, s.pubkey, s.fingerprint, d.device_id, d.pubkey AS device_pubkey, m.role
+        SELECT s.*, d.device_id, d.pubkey AS device_pubkey, m.role, m.auth_status
         FROM devices d
         JOIN sites s ON s.site_id = d.site_id
         JOIN memberships m ON m.openid = d.openid AND m.site_id = d.site_id
@@ -316,7 +479,7 @@ async def list_sites(authorization: Optional[str] = Header(None)):
             "role": r["role"],
             "online": r["site_id"] in sites_ws,
         }
-        for r in rows
+        for r in rows if wx_authorized(openid, r)
     ]
     return {"success": True, "data": {"sites": sites}}
 
@@ -326,13 +489,15 @@ async def wx_config(
     x_site_id: Optional[str] = Header(None),
     x_site_secret: Optional[str] = Header(None),
 ):
-    """插件查询 Gateway 的微信推送配置是否就绪（不返回任何密钥）。"""
-    auth_site(x_site_id, x_site_secret)
+    """插件查询当前站点使用的微信推送配置是否就绪（不返回任何密钥）。"""
+    row = auth_site(x_site_id, x_site_secret)
+    cfg, is_custom = site_wx_config(row)
     return {
         "success": True,
         "data": {
-            "ready": bool(WX_APPID and WX_SECRET and WX_TEMPLATE_ID),
-            "state": WX_STATE if WX_STATE in ("developer", "trial", "formal") else "trial",
+            "ready": bool(cfg["appid"] and cfg["secret"] and cfg["template_id"]),
+            "state": cfg["state"] if cfg["state"] in ("developer", "trial", "formal") else "trial",
+            "custom": is_custom,
         },
     }
 
@@ -344,11 +509,12 @@ async def wx_bind(
     x_site_secret: Optional[str] = Header(None),
 ):
     """插件代用户用 wx.login code 换 openid；AppID/AppSecret 不离开 Gateway。"""
-    auth_site(x_site_id, x_site_secret)
+    row = auth_site(x_site_id, x_site_secret)
+    cfg, _ = site_wx_config(row)
     code = str(payload.get("code") or "").strip()
     if not code:
         raise HTTPException(status_code=400, detail="missing code")
-    openid = await wx_code_to_openid(code)
+    openid = await wx_code_to_openid(code, cfg.get("appid"), cfg.get("secret"))
     return {"success": True, "data": {"openid": openid}}
 
 
@@ -359,8 +525,9 @@ async def wx_subscribe_send(
     x_site_secret: Optional[str] = Header(None),
 ):
     """插件请求发送微信订阅消息；模板 ID、跳转版本、access_token 都由 Gateway 管理。"""
-    auth_site(x_site_id, x_site_secret)
-    if not (WX_APPID and WX_SECRET and WX_TEMPLATE_ID):
+    site = auth_site(x_site_id, x_site_secret)
+    cfg, _ = site_wx_config(site)
+    if not (cfg["appid"] and cfg["secret"] and cfg["template_id"]):
         raise HTTPException(status_code=503, detail="wechat subscribe not configured")
     openid = str(payload.get("openid") or "").strip()
     data = payload.get("data")
@@ -368,10 +535,10 @@ async def wx_subscribe_send(
         raise HTTPException(status_code=400, detail="missing openid or data")
     if len(json.dumps(data, ensure_ascii=False)) > 4096:
         raise HTTPException(status_code=413, detail="subscribe data too large")
-    state = WX_STATE if WX_STATE in ("developer", "trial", "formal") else "trial"
+    state = cfg["state"] if cfg["state"] in ("developer", "trial", "formal") else "trial"
     body = {
         "touser": openid,
-        "template_id": WX_TEMPLATE_ID,
+        "template_id": cfg["template_id"],
         "page": "pages/chat/chat",
         "miniprogram_state": state,
         "lang": "zh_CN",
@@ -379,7 +546,7 @@ async def wx_subscribe_send(
     }
     last = {"errcode": -1, "errmsg": ""}
     for attempt in range(2):
-        token = await wx_access_token(force=attempt == 1)
+        token = await wx_access_token(cfg["appid"], cfg["secret"], force=attempt == 1)
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 resp = await client.post(
@@ -437,6 +604,17 @@ async def site_pair_create(
     row = db_row("SELECT * FROM sites WHERE site_id=?", (x_site_id,))
     if not row or row["secret_hash"] != sha256_hex(x_site_secret):
         raise HTTPException(status_code=401, detail="invalid site credentials")
+    if not int(row["site_enabled"] or 1):
+        raise HTTPException(status_code=403, detail="站点已被管理员禁用")
+    site_name = str(row["name"] or "").strip()
+    if not site_name:
+        raise HTTPException(status_code=400, detail="站点名称不能为空")
+    dup = db_row("SELECT site_id FROM sites WHERE lower(name)=lower(?) AND site_id<>?", (site_name, x_site_id))
+    if dup:
+        raise HTTPException(status_code=409, detail="站点名称已被其他站点使用，请修改站点名称")
+    _cfg, is_custom = site_wx_config(row)
+    if not is_custom and str(row["default_auth"] or "pending") != "approved":
+        raise HTTPException(status_code=403, detail="站点使用默认小程序配置尚未获得授权，请联系管理员")
     if x_site_id not in sites_ws:
         raise HTTPException(status_code=503, detail="connector offline")
     token = secrets.token_urlsafe(16)
@@ -450,7 +628,7 @@ async def site_pair_create(
         "INSERT INTO pair_tokens(token_hash, site_id, expires_at, used, created_at) VALUES(?,?,?,0,?)",
         (sha256_hex(token), x_site_id, now + PAIR_TTL, now),
     )
-    payload = json.dumps({"v": 1, "u": PUBLIC_BASE_URL, "s": x_site_id, "t": token}, separators=(",", ":"))
+    payload = json.dumps({"v": 1, "u": wx_default_config()["public_base_url"], "s": x_site_id, "t": token}, separators=(",", ":"))
     return {
         "success": True,
         "data": {
@@ -527,6 +705,24 @@ async def pair_complete(payload: Dict[str, Any], authorization: Optional[str] = 
         site_id = pt["site_id"]
         if site_id not in sites_ws:
             raise HTTPException(status_code=503, detail="connector offline")
+        site_row = db.execute("SELECT * FROM sites WHERE site_id=?", (site_id,)).fetchone()
+        if not site_row or not int(site_row["site_enabled"] or 1):
+            raise HTTPException(status_code=403, detail="站点已被管理员禁用")
+        existing_member = db.execute("SELECT * FROM memberships WHERE openid=? AND site_id=?", (openid, site_id)).fetchone()
+        # 站点授权 / openid 授权校验
+        m_status = str(existing_member["auth_status"] or "inherit") if existing_member else "inherit"
+        if m_status == "denied":
+            raise HTTPException(status_code=403, detail="该微信用户已被管理员禁止访问此站点")
+        if not int(site_row["custom_wx_enabled"] or 0) and str(site_row["default_auth"] or "pending") != "approved" and m_status != "approved":
+            raise HTTPException(status_code=403, detail="未授权使用默认小程序配置，请联系管理员")
+        # 每站点绑定用户数上限
+        if not existing_member:
+            used = db.execute(
+                "SELECT COUNT(DISTINCT openid) FROM memberships WHERE site_id=? AND auth_status<>'denied'", (site_id,)
+            ).fetchone()[0]
+            limit = max(1, int(site_row["max_openids"] or 1))
+            if used >= limit:
+                raise HTTPException(status_code=403, detail="该站点可达微信用户绑定上限（%d 人），请联系管理员调整" % limit)
         existing = db.execute("SELECT * FROM devices WHERE device_id=?", (device_id,)).fetchone()
         if existing and (existing["openid"] != openid or existing["site_id"] != site_id):
             raise HTTPException(status_code=409, detail="device_id already bound")
@@ -581,6 +777,9 @@ def check_device(openid: str, site_id: str, device_id: str) -> None:
     member = db_row("SELECT 1 FROM memberships WHERE openid=? AND site_id=?", (openid, site_id))
     if not member:
         raise HTTPException(status_code=403, detail="not allowed")
+    site_row = db_row("SELECT * FROM sites WHERE site_id=?", (site_id,))
+    if not site_row or not wx_authorized(openid, site_row):
+        raise HTTPException(status_code=403, detail="site or openid not authorized")
     dev = db_row(
         "SELECT 1 FROM devices WHERE device_id=? AND site_id=? AND openid=? AND revoked=0",
         (device_id, site_id, openid),
@@ -685,14 +884,28 @@ async def connector_ws(ws: WebSocket):
             if existing["secret_hash"] != sha256_hex(secret):
                 await ws.close(code=4003)
                 return
+            final_name = name or str(existing["name"] or "")
+            if final_name and db_row("SELECT site_id FROM sites WHERE lower(name)=lower(?) AND site_id<>?", (final_name, site_id)):
+                await ws.close(code=4005)
+                return
             db_run(
                 "UPDATE sites SET name=?, pubkey=?, fingerprint=?, last_seen=? WHERE site_id=?",
-                (name or existing["name"], pubkey, fp, time.time(), site_id),
+                (final_name, pubkey, fp, time.time(), site_id),
             )
         else:
+            if not name:
+                await ws.close(code=4004)
+                return
+            if db_row("SELECT 1 FROM sites WHERE lower(name)=lower(?)", (name,)):
+                await ws.close(code=4005)
+                return
+            default_auth = setting_get("new_site_auth", "pending") or "pending"
+            if default_auth not in ("pending", "approved"):
+                default_auth = "pending"
             db_run(
-                "INSERT INTO sites(site_id, name, secret_hash, pubkey, fingerprint, created_at, last_seen) VALUES(?,?,?,?,?,?,?)",
-                (site_id, name or site_id, sha256_hex(secret), pubkey, fp, time.time(), time.time()),
+                "INSERT INTO sites(site_id, name, secret_hash, pubkey, fingerprint, created_at, last_seen, default_auth, max_openids, site_enabled) "
+                "VALUES(?,?,?,?,?,?,?,?,?,1)",
+                (site_id, name, sha256_hex(secret), pubkey, fp, time.time(), time.time(), default_auth, 1),
             )
         sites_ws[site_id] = ws
         sites_ws_lock.setdefault(site_id, asyncio.Lock())
@@ -735,6 +948,252 @@ async def connector_ws(ws: WebSocket):
                 db_run("UPDATE sites SET last_seen=? WHERE site_id=?", (time.time(), site_id))
             except Exception:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# Admin console (encrypted default config / site authorization / quotas)
+# ---------------------------------------------------------------------------
+
+ADMIN_HTML = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay Gateway 管理</title>
+<style>
+body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1115;color:#e6e8ee;margin:0;padding:18px}
+h1{font-size:20px;margin:0 0 14px}h2{font-size:16px;margin:22px 0 8px;color:#9ecbff}
+.card{background:#171b22;border:1px solid #2a3140;border-radius:10px;padding:14px;margin:10px 0}
+label{display:block;font-size:12px;color:#9aa4b2;margin:8px 0 3px}
+input,select,button{font:inherit;color:#e6e8ee;background:#0f1319;border:1px solid #394354;border-radius:6px;padding:7px 9px}
+input[type=checkbox]{width:auto;padding:0}button{cursor:pointer;background:#2457a6;border-color:#2457a6}
+button.sec{background:#2b3444;border-color:#394354}button.warn{background:#8c2f2f;border-color:#8c2f2f}
+.row{display:flex;flex-wrap:wrap;gap:10px}.row>div{flex:1 1 190px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{border-bottom:1px solid #2a3140;padding:7px 4px;text-align:left;vertical-align:top}
+.muted{color:#8b95a5;font-size:12px}.ok{color:#68d391}.bad{color:#fc8181}.pill{display:inline-block;padding:1px 7px;border-radius:99px;background:#2a3342;font-size:11px}
+#login{max-width:380px;margin:12vh auto}#app{display:none}
+</style></head><body>
+<div id="login" class="card"><h1>微信互联中转 · 网关管理</h1>
+<label>管理员密码</label><input id="pw" type="password" style="width:100%;box-sizing:border-box" autocomplete="current-password">
+<p class="muted" id="loginMsg"></p><button id="loginBtn" style="width:100%">登录</button></div>
+<div id="app"><div style="display:flex;justify-content:space-between;align-items:center"><h1>微信互联中转 · 网关管理</h1><button class="sec" id="logout">退出</button></div>
+<div class="card"><h2>默认小程序配置（加密存储）</h2>
+<div class="row"><div><label>AppID</label><input id="s_appid"></div><div><label>AppSecret（留空不修改）</label><input id="s_secret" placeholder="已加密保存"></div>
+<div><label>订阅模板 ID</label><input id="s_tpl"></div><div><label>跳转版本</label><select id="s_state"><option value="trial">trial</option><option value="developer">developer</option><option value="formal">formal</option></select></div>
+<div><label>Gateway 公开地址</label><input id="s_base"></div><div><label>新站点使用默认配置时</label><select id="s_new"><option value="pending">待授权</option><option value="approved">默认已授权</option></select></div></div>
+<div style="margin-top:10px"><button id="saveSettings">保存默认配置</button> <span class="muted" id="setMsg"></span></div></div>
+<div class="card"><h2>站点授权与自定义小程序</h2><div id="sites"></div></div>
+<div class="card"><h2>最近管理操作</h2><div id="audit" class="muted"></div></div></div>
+<script>
+let csrf='';
+async function api(path,opt){
+ opt=opt||{}; const h=opt.headers||{}; h['Content-Type']='application/json'; if(opt.method&&opt.method!=='GET'&&csrf) h['X-CSRF-Token']=csrf;
+ const r=await fetch(path,Object.assign({},opt,{headers:h,credentials:'same-origin'})); const j=await r.json().catch(()=>({}));
+ if(!r.ok||j.success===false) throw new Error(j.detail||j.message||('HTTP '+r.status)); return j.data;
+}
+function showApp(){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';load();}
+document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/admin/login',{method:'POST',body:JSON.stringify({password:document.getElementById('pw').value})});csrf=d.csrf;showApp();}catch(e){document.getElementById('loginMsg').textContent=e.message;}};
+document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('loginBtn').click();});
+document.getElementById('logout').onclick=async()=>{try{await api('/api/admin/logout',{method:'POST'});}catch(e){}location.reload();};
+async function boot(){try{const d=await api('/api/admin/me');csrf=d.csrf;showApp();}catch(e){}}
+async function load(){const d=await api('/api/admin/overview');const s=d.defaults;
+ s_appid.value=s.appid||'';s_secret.value='';s_tpl.value=s.template_id||'';s_state.value=s.state||'trial';s_base.value=s.public_base_url||'';s_new.value=s.new_site_auth||'pending';
+ renderSites(d.sites||[]);renderAudit(d.audit||[]);}
+function val(id){return document.getElementById(id).value.trim();}
+document.getElementById('saveSettings').onclick=async()=>{try{const body={wx_appid:val('s_appid'),wx_template_id:val('s_tpl'),wx_state:val('s_state'),public_base_url:val('s_base'),new_site_auth:val('s_new')};if(val('s_secret'))body.wx_appsecret=val('s_secret');await api('/api/admin/settings',{method:'PUT',body:JSON.stringify(body)});document.getElementById('setMsg').textContent='已保存';await load();}catch(e){document.getElementById('setMsg').textContent=e.message;}};
+function esc(x){return String(x==null?'':x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function renderSites(sites){const box=document.getElementById('sites');box.innerHTML='';
+ for(const s of sites){const d=document.createElement('div');d.className='card';
+  d.innerHTML=`<div class="row"><div><label>站点名称</label><input id="n_${esc(s.site_id)}" value="${esc(s.name)}"></div><div><label>site_id</label><div class="muted">${esc(s.site_id)} <span class="pill">${s.online?'在线':'离线'}</span></div></div><div><label>默认配置授权</label><select id="a_${esc(s.site_id)}"><option value="pending">待授权</option><option value="approved">已授权</option><option value="denied">已禁止</option></select></div><div><label>站点启用</label><input type="checkbox" id="e_${esc(s.site_id)}" ${s.site_enabled?'checked':''}></div><div><label>使用自定义小程序</label><input type="checkbox" id="c_${esc(s.site_id)}" ${s.custom_wx_enabled?'checked':''}></div><div><label>每站点最多绑定微信号</label><input type="number" min="1" id="m_${esc(s.site_id)}" value="${s.max_openids}"></div></div>
+  <div class="row"><div><label>自定义 AppID</label><input id="wa_${esc(s.site_id)}" value="${esc(s.wx_appid)}"></div><div><label>自定义 AppSecret（留空不改）</label><input id="ws_${esc(s.site_id)}" placeholder="${s.wx_secret_set?'已设置':'未设置'}"></div><div><label>自定义模板 ID</label><input id="wt_${esc(s.site_id)}" value="${esc(s.wx_template_id)}"></div><div><label>版本</label><select id="wv_${esc(s.site_id)}"><option value="trial">trial</option><option value="developer">developer</option><option value="formal">formal</option></select></div></div>
+  <div style="margin-top:8px"><button data-save="${esc(s.site_id)}">保存站点</button> <span class="muted" id="msg_${esc(s.site_id)}"></span></div>
+  <div style="margin-top:10px"><b>已绑定微信用户（${s.members.length}）</b><table><tr><th>openid</th><th>角色</th><th>openid 授权</th></tr>${s.members.map(m=>`<tr><td>${esc(m.openid)}</td><td>${esc(m.role)}</td><td><select data-member="${esc(s.site_id)}" data-openid="${esc(m.openid)}"><option value="inherit">跟随站点</option><option value="approved">允许</option><option value="denied">禁止</option></select></td></tr>`).join('')}</table></div>`;
+  box.appendChild(d);
+  const id=s.site_id; document.getElementById('a_'+id).value=s.default_auth; document.getElementById('wv_'+id).value=s.wx_state||'trial';
+  d.querySelector('[data-save]').onclick=async()=>{try{const body={name:document.getElementById('n_'+id).value.trim(),default_auth:document.getElementById('a_'+id).value,site_enabled:document.getElementById('e_'+id).checked,custom_wx_enabled:document.getElementById('c_'+id).checked,max_openids:parseInt(document.getElementById('m_'+id).value||'1',10),wx_appid:document.getElementById('wa_'+id).value.trim(),wx_template_id:document.getElementById('wt_'+id).value.trim(),wx_state:document.getElementById('wv_'+id).value};if(document.getElementById('ws_'+id).value.trim())body.wx_secret=document.getElementById('ws_'+id).value.trim();await api('/api/admin/sites/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(body)});document.getElementById('msg_'+id).textContent='已保存';await load();}catch(e){document.getElementById('msg_'+id).textContent=e.message;}};
+  d.querySelectorAll('[data-member]').forEach(sel=>{sel.value=(s.members.find(m=>m.openid===sel.dataset.openid)||{}).auth_status||'inherit';sel.onchange=async()=>{try{await api('/api/admin/sites/'+encodeURIComponent(sel.dataset.member)+'/members/'+encodeURIComponent(sel.dataset.openid),{method:'PUT',body:JSON.stringify({auth_status:sel.value})});await load();}catch(e){alert(e.message);}};});
+ }
+}
+function renderAudit(rows){const el=document.getElementById('audit');el.innerHTML=rows.map(r=>`<div>${new Date(r.ts*1000).toLocaleString()} · ${esc(r.action)} · ${esc(r.detail)}</div>`).join('')||'暂无';}
+boot();
+</script></body></html>"""
+
+
+def _admin_cookie_ok(request: Request) -> Optional[float]:
+    raw = request.cookies.get("relay_admin", "")
+    if "." not in raw:
+        return None
+    exp_s, sig = raw.split(".", 1)
+    try:
+        exp = float(exp_s)
+    except ValueError:
+        return None
+    if exp < time.time():
+        return None
+    want = hmac.new(_master_key(), f"admin:{int(exp)}".encode(), hashlib.sha256).hexdigest()
+    return exp if hmac.compare_digest(sig, want) else None
+
+
+def _admin_require(request: Request, csrf: bool = False) -> float:
+    exp = _admin_cookie_ok(request)
+    if exp is None:
+        raise HTTPException(status_code=401, detail="请先登录管理页")
+    if csrf:
+        want = hmac.new(_master_key(), f"csrf:{int(exp)}".encode(), hashlib.sha256).hexdigest()
+        got = request.headers.get("x-csrf-token", "")
+        if not hmac.compare_digest(got, want):
+            raise HTTPException(status_code=403, detail="CSRF token 无效")
+    return exp
+
+
+def _admin_csrf(exp: float) -> str:
+    return hmac.new(_master_key(), f"csrf:{int(exp)}".encode(), hashlib.sha256).hexdigest()
+
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_page():
+    return HTMLResponse(ADMIN_HTML)
+
+
+@app.post("/api/admin/login")
+async def admin_login(request: Request, payload: Dict[str, Any]):
+    if not ADMIN_PASSWORD:
+        raise HTTPException(status_code=503, detail="管理密码未配置（RELAY_ADMIN_PASSWORD）")
+    ip = request.client.host if request.client else "?"
+    cnt, until = _ADMIN_FAILS.get(ip, (0, 0.0))
+    if time.time() < until:
+        raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
+    if not hmac.compare_digest(str(payload.get("password") or ""), ADMIN_PASSWORD):
+        cnt += 1
+        until = time.time() + 600 if cnt >= 5 else 0.0
+        _ADMIN_FAILS[ip] = (cnt, until)
+        audit(ip, "admin_login_failed", "")
+        raise HTTPException(status_code=401, detail="密码错误")
+    _ADMIN_FAILS.pop(ip, None)
+    exp = time.time() + 12 * 3600
+    cookie = f"{int(exp)}.{hmac.new(_master_key(), f'admin:{int(exp)}'.encode(), hashlib.sha256).hexdigest()}"
+    resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp)}})
+    resp.set_cookie("relay_admin", cookie, max_age=12 * 3600, httponly=True, secure=ADMIN_COOKIE_SECURE, samesite="strict", path="/")
+    audit(ip, "admin_login_ok", "")
+    return resp
+
+
+@app.post("/api/admin/logout")
+async def admin_logout(request: Request):
+    resp = JSONResponse({"success": True})
+    resp.delete_cookie("relay_admin", path="/")
+    return resp
+
+
+@app.get("/api/admin/me")
+async def admin_me(request: Request):
+    exp = _admin_require(request)
+    return {"success": True, "data": {"csrf": _admin_csrf(exp)}}
+
+
+def _admin_overview() -> Dict[str, Any]:
+    default = wx_default_config()
+    sites = []
+    for s in db_all("SELECT * FROM sites ORDER BY created_at ASC"):
+        members = db_all("SELECT openid, role, auth_status FROM memberships WHERE site_id=? ORDER BY created_at ASC", (s["site_id"],))
+        sites.append({
+            "site_id": s["site_id"], "name": s["name"], "online": s["site_id"] in sites_ws,
+            "default_auth": s["default_auth"], "site_enabled": bool(int(s["site_enabled"] or 1)),
+            "custom_wx_enabled": bool(int(s["custom_wx_enabled"] or 0)),
+            "wx_appid": s["wx_appid"] or "", "wx_secret_set": bool(s["wx_secret_enc"]),
+            "wx_template_id": s["wx_template_id"] or "", "wx_state": s["wx_state"] or "trial",
+            "max_openids": int(s["max_openids"] or 1),
+            "members": [{"openid": m["openid"], "role": m["role"], "auth_status": m["auth_status"] or "inherit"} for m in members],
+        })
+    audit_rows = db_all("SELECT ts, actor, action, detail FROM admin_audit ORDER BY id DESC LIMIT 50")
+    return {
+        "defaults": {
+            "appid": default["appid"], "secret_set": bool(default["secret"]),
+            "template_id": default["template_id"], "state": default["state"],
+            "public_base_url": default["public_base_url"], "new_site_auth": setting_get("new_site_auth", "pending"),
+        },
+        "sites": sites,
+        "audit": [{"ts": r["ts"], "actor": r["actor"], "action": r["action"], "detail": r["detail"]} for r in audit_rows],
+    }
+
+
+@app.get("/api/admin/overview")
+async def admin_overview(request: Request):
+    _admin_require(request)
+    return {"success": True, "data": _admin_overview()}
+
+
+@app.put("/api/admin/settings")
+async def admin_settings(request: Request, payload: Dict[str, Any]):
+    _admin_require(request, csrf=True)
+    for key in ("wx_appid", "wx_template_id", "wx_state", "public_base_url"):
+        if key in payload:
+            value = str(payload[key] or "").strip()
+            if key == "public_base_url" and value and not value.startswith("https://"):
+                raise HTTPException(status_code=400, detail="public_base_url 必须为 https:// 地址")
+            if key == "wx_state" and value not in ("developer", "trial", "formal"):
+                raise HTTPException(status_code=400, detail="wx_state 无效")
+            setting_set(key, value)
+    if str(payload.get("wx_appsecret") or "").strip():
+        setting_set("wx_appsecret", str(payload["wx_appsecret"]).strip(), encrypted=True)
+    if "new_site_auth" in payload:
+        v = str(payload["new_site_auth"] or "")
+        if v not in ("pending", "approved"):
+            raise HTTPException(status_code=400, detail="new_site_auth 无效")
+        setting_set("new_site_auth", v)
+    audit("admin", "update_default_settings", {k: ("***" if "secret" in k else payload[k]) for k in payload})
+    return {"success": True, "data": _admin_overview()["defaults"]}
+
+
+@app.put("/api/admin/sites/{site_id}")
+async def admin_site_update(site_id: str, request: Request, payload: Dict[str, Any]):
+    _admin_require(request, csrf=True)
+    row = db_row("SELECT * FROM sites WHERE site_id=?", (site_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="站点不存在")
+    name = str(payload.get("name", row["name"]) or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="站点名称不能为空")
+    dup = db_row("SELECT site_id FROM sites WHERE lower(name)=lower(?) AND site_id<>?", (name, site_id))
+    if dup:
+        raise HTTPException(status_code=409, detail="站点名称已被其他站点使用")
+    default_auth = str(payload.get("default_auth", row["default_auth"]))
+    if default_auth not in ("pending", "approved", "denied"):
+        raise HTTPException(status_code=400, detail="default_auth 无效")
+    site_enabled = 1 if payload.get("site_enabled", int(row["site_enabled"] or 1)) else 0
+    custom = 1 if payload.get("custom_wx_enabled", int(row["custom_wx_enabled"] or 0)) else 0
+    try:
+        max_openids = max(1, int(payload.get("max_openids", row["max_openids"] or 1)))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="max_openids 无效")
+    wx_appid = str(payload.get("wx_appid", row["wx_appid"] or "") or "").strip()
+    wx_tpl = str(payload.get("wx_template_id", row["wx_template_id"] or "") or "").strip()
+    wx_state = str(payload.get("wx_state", row["wx_state"] or "trial") or "trial")
+    if wx_state not in ("developer", "trial", "formal"):
+        raise HTTPException(status_code=400, detail="wx_state 无效")
+    wx_secret_enc = row["wx_secret_enc"] or ""
+    if str(payload.get("wx_secret") or "").strip():
+        wx_secret_enc = enc_secret(str(payload["wx_secret"]).strip())
+    db_run(
+        "UPDATE sites SET name=?, default_auth=?, site_enabled=?, custom_wx_enabled=?, max_openids=?, "
+        "wx_appid=?, wx_secret_enc=?, wx_template_id=?, wx_state=? WHERE site_id=?",
+        (name, default_auth, site_enabled, custom, max_openids, wx_appid, wx_secret_enc, wx_tpl, wx_state, site_id),
+    )
+    audit("admin", "update_site", {"site_id": site_id, "name": name, "default_auth": default_auth,
+          "site_enabled": site_enabled, "custom_wx_enabled": custom, "max_openids": max_openids,
+          "wx_appid": wx_appid, "secret_changed": bool(str(payload.get("wx_secret") or "").strip())})
+    return {"success": True, "data": _admin_overview()["sites"]}
+
+
+@app.put("/api/admin/sites/{site_id}/members/{openid:path}")
+async def admin_member_update(site_id: str, openid: str, request: Request, payload: Dict[str, Any]):
+    _admin_require(request, csrf=True)
+    status = str(payload.get("auth_status") or "inherit")
+    if status not in ("inherit", "approved", "denied"):
+        raise HTTPException(status_code=400, detail="auth_status 无效")
+    row = db_row("SELECT 1 FROM memberships WHERE site_id=? AND openid=?", (site_id, openid))
+    if not row:
+        raise HTTPException(status_code=404, detail="绑定关系不存在")
+    db_run("UPDATE memberships SET auth_status=? WHERE site_id=? AND openid=?", (status, site_id, openid))
+    audit("admin", "update_member_auth", {"site_id": site_id, "openid": openid, "auth_status": status})
+    return {"success": True, "data": {"site_id": site_id, "openid": openid, "auth_status": status}}
 
 
 @app.exception_handler(HTTPException)
