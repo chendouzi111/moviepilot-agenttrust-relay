@@ -25,10 +25,21 @@ RELAY_WX_SECRET=你的小程序AppSecret
 
 ### 启动容器
 
+方式 A（本地构建，当前线上使用）：
+
 ```bash
 cd /opt/relay-gateway
 docker compose up -d --build
 docker ps --filter name=relay-gateway
+```
+
+方式 B（直接拉取 GitHub Actions 发布的预构建镜像）：
+
+```bash
+docker pull ghcr.io/chendouzi111/relay-gateway:latest
+# 把 docker-compose.yml 中 build: . 替换为：
+#   image: ghcr.io/chendouzi111/relay-gateway:latest
+docker compose up -d
 ```
 
 容器监听 `127.0.0.1:18787`，SQLite 数据在 `/opt/relay-gateway/data/relay.db`。

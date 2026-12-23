@@ -119,6 +119,16 @@ curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=t
 - `nginx-relay.conf`：Nginx 反代示例（WebSocket Upgrade、关闭 RPC 缓冲、TLS）
 - `README.md`：接口与环境变量说明
 
+### 预构建镜像（可选）
+
+本仓库已通过 GitHub Actions 自动构建并发布 Gateway 镜像（公开可拉取）：
+
+```bash
+docker pull ghcr.io/chendouzi111/relay-gateway:latest
+```
+
+使用镜像时，把 `docker-compose.yml` 里的 `build: .` 换成 `image: ghcr.io/chendouzi111/relay-gateway:latest` 即可，无需在服务器上构建。当前服务器上的 `relay-gateway` 容器就是用 `gateway/` 的 Dockerfile 本地构建运行的，两种方式等价。
+
 核心步骤：
 
 1. 准备一台有公网 IP 的服务器 + 域名 + HTTPS 证书。
