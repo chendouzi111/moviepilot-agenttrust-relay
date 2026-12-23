@@ -40,6 +40,7 @@ SESSION_TTL = int(os.environ.get("RELAY_SESSION_TTL", str(30 * 24 * 3600)))
 PAIR_TTL = int(os.environ.get("RELAY_PAIR_TTL", "120"))
 REQ_TIMEOUT = float(os.environ.get("RELAY_REQ_TIMEOUT", "90"))
 ADMIN_PASSWORD = os.environ.get("RELAY_ADMIN_PASSWORD", "")
+ADMIN_USERNAME = os.environ.get("RELAY_ADMIN_USERNAME", "admin").strip() or "admin"
 ADMIN_COOKIE_SECURE = os.environ.get("RELAY_COOKIE_SECURE", "1") not in ("0", "false", "no")
 LABEL = "MoviePilot Relay"
 MASTER_KEY_FILE = os.environ.get("RELAY_MASTER_KEY_FILE", os.path.join(os.path.dirname(DB_PATH), "master.key"))
@@ -108,6 +109,30 @@ def dec_secret(blob: str) -> str:
         return SecretBox(_master_key()).decrypt(base64.b64decode(blob)).decode("utf-8")
     except Exception:
         return ""
+
+
+def _pbkdf_scrypt(password: str, salt: bytes, n: int = 32768, r: int = 8, p: int = 1) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=64 * 1024 * 1024)
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = _pbkdf_scrypt(password, salt)
+    return "scrypt$32768$8$1$%s$%s" % (
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(digest).decode("ascii"),
+    )
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, n_s, r_s, p_s, salt_b64, digest_b64 = stored.split("$", 5)
+        if algo != "scrypt":
+            return False
+        digest = _pbkdf_scrypt(password, base64.b64decode(salt_b64), int(n_s), int(r_s), int(p_s))
+        return hmac.compare_digest(digest, base64.b64decode(digest_b64))
+    except Exception:
+        return False
 
 
 def _add_col(db: sqlite3.Connection, table: str, col: str, decl: str) -> None:
@@ -211,6 +236,7 @@ def init_db() -> None:
         ]:
             _add_col(db, "sites", col, decl)
         _add_col(db, "memberships", "auth_status", "TEXT NOT NULL DEFAULT 'inherit'")
+        _add_col(db, "memberships", "wx_name", "TEXT NOT NULL DEFAULT ''")
         # migrate env defaults into encrypted settings once
         defaults = {
             "wx_appid": (WX_APPID, False),
@@ -223,6 +249,10 @@ def init_db() -> None:
         for key, (value, encrypted) in defaults.items():
             if not db.execute("SELECT 1 FROM settings WHERE key=?", (key,)).fetchone() and value:
                 setting_set(key, value, encrypted=encrypted)
+        # bootstrap admin account from env only once; afterwards DB hash is authoritative
+        if not db.execute("SELECT 1 FROM settings WHERE key='admin_password_hash'").fetchone() and ADMIN_PASSWORD:
+            setting_set("admin_username", ADMIN_USERNAME)
+            setting_set("admin_password_hash", hash_password(ADMIN_PASSWORD))
         # existing sites from pre-auth versions stay usable
         db.execute("UPDATE sites SET default_auth='approved' WHERE default_auth IS NULL OR default_auth=''")
 
@@ -535,12 +565,10 @@ async def wx_subscribe_send(
         raise HTTPException(status_code=400, detail="missing openid or data")
     if len(json.dumps(data, ensure_ascii=False)) > 4096:
         raise HTTPException(status_code=413, detail="subscribe data too large")
-    state = cfg["state"] if cfg["state"] in ("developer", "trial", "formal") else "trial"
     body = {
         "touser": openid,
         "template_id": cfg["template_id"],
         "page": "pages/chat/chat",
-        "miniprogram_state": state,
         "lang": "zh_CN",
         "data": data,
     }
@@ -958,62 +986,117 @@ ADMIN_HTML = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Relay Gateway 管理</title>
 <style>
-body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1115;color:#e6e8ee;margin:0;padding:18px}
-h1{font-size:20px;margin:0 0 14px}h2{font-size:16px;margin:22px 0 8px;color:#9ecbff}
+body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1115;color:#e6e8ee;margin:0;padding:14px}
+h1{font-size:19px;margin:0 0 14px}h2{font-size:16px;margin:0 0 10px;color:#9ecbff}
 .card{background:#171b22;border:1px solid #2a3140;border-radius:10px;padding:14px;margin:10px 0}
 label{display:block;font-size:12px;color:#9aa4b2;margin:8px 0 3px}
-input,select,button{font:inherit;color:#e6e8ee;background:#0f1319;border:1px solid #394354;border-radius:6px;padding:7px 9px}
+input,select,button{font:inherit;color:#e6e8ee;background:#0f1319;border:1px solid #394354;border-radius:6px;padding:7px 8px;box-sizing:border-box;max-width:100%}
 input[type=checkbox]{width:auto;padding:0}button{cursor:pointer;background:#2457a6;border-color:#2457a6}
-button.sec{background:#2b3444;border-color:#394354}button.warn{background:#8c2f2f;border-color:#8c2f2f}
+button.sec{background:#2b3444;border-color:#394354}
 .row{display:flex;flex-wrap:wrap;gap:10px}.row>div{flex:1 1 190px}
-table{width:100%;border-collapse:collapse;font-size:12px}th,td{border-bottom:1px solid #2a3140;padding:7px 4px;text-align:left;vertical-align:top}
-.muted{color:#8b95a5;font-size:12px}.ok{color:#68d391}.bad{color:#fc8181}.pill{display:inline-block;padding:1px 7px;border-radius:99px;background:#2a3342;font-size:11px}
-#login{max-width:380px;margin:12vh auto}#app{display:none}
+.tblwrap{overflow-x:auto}table{width:100%;min-width:760px;border-collapse:collapse;font-size:12px}
+th,td{border-bottom:1px solid #2a3140;padding:7px 5px;text-align:left;vertical-align:top}th{color:#9aa4b2;font-weight:normal;white-space:nowrap}
+.muted{color:#8b95a5;font-size:12px}.pill{display:inline-block;padding:1px 7px;border-radius:99px;background:#2a3342;font-size:11px}
+td input,td select{width:100%;font-size:12px;padding:5px}td select{margin-bottom:4px}
+#login{max-width:380px;margin:10vh auto}#app{display:none}.ok{color:#68d391}.bad{color:#fc8181}
 </style></head><body>
 <div id="login" class="card"><h1>微信互联中转 · 网关管理</h1>
-<label>管理员密码</label><input id="pw" type="password" style="width:100%;box-sizing:border-box" autocomplete="current-password">
+<label>账号</label><input id="lu" autocomplete="username" style="width:100%" placeholder="管理员账号">
+<label>密码</label><input id="lp" type="password" autocomplete="current-password" style="width:100%" placeholder="密码">
 <p class="muted" id="loginMsg"></p><button id="loginBtn" style="width:100%">登录</button></div>
 <div id="app"><div style="display:flex;justify-content:space-between;align-items:center"><h1>微信互联中转 · 网关管理</h1><button class="sec" id="logout">退出</button></div>
-<div class="card"><h2>默认小程序配置（加密存储）</h2>
-<div class="row"><div><label>AppID</label><input id="s_appid"></div><div><label>AppSecret（留空不修改）</label><input id="s_secret" placeholder="已加密保存"></div>
-<div><label>订阅模板 ID</label><input id="s_tpl"></div><div><label>跳转版本</label><select id="s_state"><option value="trial">trial</option><option value="developer">developer</option><option value="formal">formal</option></select></div>
-<div><label>Gateway 公开地址</label><input id="s_base"></div><div><label>新站点使用默认配置时</label><select id="s_new"><option value="pending">待授权</option><option value="approved">默认已授权</option></select></div></div>
+<div class="card"><h2>默认小程序配置（加密存储，留空保持当前配置）</h2>
+<div class="row"><div><label>AppID</label><input id="s_appid" placeholder="留空保持当前配置"></div>
+<div><label>AppSecret</label><input id="s_secret" placeholder="留空保持当前配置"></div>
+<div><label>订阅模板 ID</label><input id="s_tpl" placeholder="留空保持当前配置"></div>
+<div><label>Gateway 公开地址</label><input id="s_base" placeholder="留空保持当前配置"></div>
+<div><label>新站点使用默认配置时</label><select id="s_new"><option value="pending">待授权</option><option value="approved">默认已授权</option></select></div></div>
 <div style="margin-top:10px"><button id="saveSettings">保存默认配置</button> <span class="muted" id="setMsg"></span></div></div>
-<div class="card"><h2>站点授权与自定义小程序</h2><div id="sites"></div></div>
+
+<div class="card"><h2>管理员账号</h2>
+<div class="row"><div><label>账号</label><input id="a_user"></div><div><label>当前密码</label><input id="a_cur" type="password" autocomplete="current-password"></div>
+<div><label>新密码（留空不修改，至少 8 位）</label><input id="a_new" type="password" autocomplete="new-password"></div></div>
+<div style="margin-top:10px"><button id="saveAccount">保存账号/密码</button> <span class="muted" id="accMsg"></span></div></div>
+
+<div class="card"><h2>站点授权</h2><div class="tblwrap"><table id="siteTable"><thead><tr>
+<th>站点名称</th><th>微信名称</th><th>openid</th><th>可绑定数</th><th>授权状态</th><th>保存</th></tr></thead><tbody></tbody></table></div>
+<p class="muted">授权状态列含站点级与用户级两行：站点「待授权/已授权/已禁止」控制默认小程序配置是否可用；用户「跟随站点/允许/禁止」只针对该 openid。</p></div>
+
+<div class="card"><h2>站点自定义小程序（可选）</h2><div id="customSites"></div></div>
+
 <div class="card"><h2>最近管理操作</h2><div id="audit" class="muted"></div></div></div>
 <script>
-let csrf='';
+let csrf='', configured=true, SITES=[];
 async function api(path,opt){
  opt=opt||{}; const h=opt.headers||{}; h['Content-Type']='application/json'; if(opt.method&&opt.method!=='GET'&&csrf) h['X-CSRF-Token']=csrf;
  const r=await fetch(path,Object.assign({},opt,{headers:h,credentials:'same-origin'})); const j=await r.json().catch(()=>({}));
  if(!r.ok||j.success===false) throw new Error(j.detail||j.message||('HTTP '+r.status)); return j.data;
 }
-function showApp(){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';load();}
-document.getElementById('loginBtn').onclick=async()=>{try{const d=await api('/api/admin/login',{method:'POST',body:JSON.stringify({password:document.getElementById('pw').value})});csrf=d.csrf;showApp();}catch(e){document.getElementById('loginMsg').textContent=e.message;}};
-document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('loginBtn').click();});
-document.getElementById('logout').onclick=async()=>{try{await api('/api/admin/logout',{method:'POST'});}catch(e){}location.reload();};
-async function boot(){try{const d=await api('/api/admin/me');csrf=d.csrf;showApp();}catch(e){}}
-async function load(){const d=await api('/api/admin/overview');const s=d.defaults;
- s_appid.value=s.appid||'';s_secret.value='';s_tpl.value=s.template_id||'';s_state.value=s.state||'trial';s_base.value=s.public_base_url||'';s_new.value=s.new_site_auth||'pending';
- renderSites(d.sites||[]);renderAudit(d.audit||[]);}
-function val(id){return document.getElementById(id).value.trim();}
-document.getElementById('saveSettings').onclick=async()=>{try{const body={wx_appid:val('s_appid'),wx_template_id:val('s_tpl'),wx_state:val('s_state'),public_base_url:val('s_base'),new_site_auth:val('s_new')};if(val('s_secret'))body.wx_appsecret=val('s_secret');await api('/api/admin/settings',{method:'PUT',body:JSON.stringify(body)});document.getElementById('setMsg').textContent='已保存';await load();}catch(e){document.getElementById('setMsg').textContent=e.message;}};
 function esc(x){return String(x==null?'':x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
-function renderSites(sites){const box=document.getElementById('sites');box.innerHTML='';
- for(const s of sites){const d=document.createElement('div');d.className='card';
-  d.innerHTML=`<div class="row"><div><label>站点名称</label><input id="n_${esc(s.site_id)}" value="${esc(s.name)}"></div><div><label>site_id</label><div class="muted">${esc(s.site_id)} <span class="pill">${s.online?'在线':'离线'}</span></div></div><div><label>默认配置授权</label><select id="a_${esc(s.site_id)}"><option value="pending">待授权</option><option value="approved">已授权</option><option value="denied">已禁止</option></select></div><div><label>站点启用</label><input type="checkbox" id="e_${esc(s.site_id)}" ${s.site_enabled?'checked':''}></div><div><label>使用自定义小程序</label><input type="checkbox" id="c_${esc(s.site_id)}" ${s.custom_wx_enabled?'checked':''}></div><div><label>每站点最多绑定微信号</label><input type="number" min="1" id="m_${esc(s.site_id)}" value="${s.max_openids}"></div></div>
-  <div class="row"><div><label>自定义 AppID</label><input id="wa_${esc(s.site_id)}" value="${esc(s.wx_appid)}"></div><div><label>自定义 AppSecret（留空不改）</label><input id="ws_${esc(s.site_id)}" placeholder="${s.wx_secret_set?'已设置':'未设置'}"></div><div><label>自定义模板 ID</label><input id="wt_${esc(s.site_id)}" value="${esc(s.wx_template_id)}"></div><div><label>版本</label><select id="wv_${esc(s.site_id)}"><option value="trial">trial</option><option value="developer">developer</option><option value="formal">formal</option></select></div></div>
-  <div style="margin-top:8px"><button data-save="${esc(s.site_id)}">保存站点</button> <span class="muted" id="msg_${esc(s.site_id)}"></span></div>
-  <div style="margin-top:10px"><b>已绑定微信用户（${s.members.length}）</b><table><tr><th>openid</th><th>角色</th><th>openid 授权</th></tr>${s.members.map(m=>`<tr><td>${esc(m.openid)}</td><td>${esc(m.role)}</td><td><select data-member="${esc(s.site_id)}" data-openid="${esc(m.openid)}"><option value="inherit">跟随站点</option><option value="approved">允许</option><option value="denied">禁止</option></select></td></tr>`).join('')}</table></div>`;
-  box.appendChild(d);
-  const id=s.site_id; document.getElementById('a_'+id).value=s.default_auth; document.getElementById('wv_'+id).value=s.wx_state||'trial';
-  d.querySelector('[data-save]').onclick=async()=>{try{const body={name:document.getElementById('n_'+id).value.trim(),default_auth:document.getElementById('a_'+id).value,site_enabled:document.getElementById('e_'+id).checked,custom_wx_enabled:document.getElementById('c_'+id).checked,max_openids:parseInt(document.getElementById('m_'+id).value||'1',10),wx_appid:document.getElementById('wa_'+id).value.trim(),wx_template_id:document.getElementById('wt_'+id).value.trim(),wx_state:document.getElementById('wv_'+id).value};if(document.getElementById('ws_'+id).value.trim())body.wx_secret=document.getElementById('ws_'+id).value.trim();await api('/api/admin/sites/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify(body)});document.getElementById('msg_'+id).textContent='已保存';await load();}catch(e){document.getElementById('msg_'+id).textContent=e.message;}};
-  d.querySelectorAll('[data-member]').forEach(sel=>{sel.value=(s.members.find(m=>m.openid===sel.dataset.openid)||{}).auth_status||'inherit';sel.onchange=async()=>{try{await api('/api/admin/sites/'+encodeURIComponent(sel.dataset.member)+'/members/'+encodeURIComponent(sel.dataset.openid),{method:'PUT',body:JSON.stringify({auth_status:sel.value})});await load();}catch(e){alert(e.message);}};});
+function val(id){return document.getElementById(id).value.trim();}
+async function checkStatus(){try{const d=await api('/api/admin/status');configured=d.configured;}catch(e){configured=true;}
+ document.getElementById('loginBtn').textContent=configured?'登录':'创建管理员账号';
+ document.getElementById('loginMsg').textContent=configured?'':'首次使用：请设置管理员账号和密码（账号至少 3 位，密码至少 8 位）';}
+document.getElementById('loginBtn').onclick=async()=>{try{const body={username:val('lu'),password:document.getElementById('lp').value};
+ const d=await api(configured?'/api/admin/login':'/api/admin/setup',{method:'POST',body:JSON.stringify(body)});csrf=d.csrf;showApp();}catch(e){document.getElementById('loginMsg').textContent=e.message;}};
+document.getElementById('lp').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('loginBtn').click();});
+document.getElementById('logout').onclick=async()=>{try{await api('/api/admin/logout',{method:'POST'});}catch(e){}location.reload();};
+function showApp(){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';load();}
+async function boot(){try{const d=await api('/api/admin/me');csrf=d.csrf;showApp();}catch(e){await checkStatus();}}
+async function load(){const d=await api('/api/admin/overview');SITES=d.sites||[];
+ s_appid.value='';s_secret.value='';s_tpl.value='';s_base.value='';s_new.value=(d.defaults&&d.defaults.new_site_auth)||'pending';
+ document.getElementById('a_user').value=(d.admin&&d.admin.username)||'';
+ document.getElementById('s_appid').placeholder=d.defaults.appid_configured?'已配置，留空保持当前':'未配置，可填写自定义 AppID';
+ document.getElementById('s_secret').placeholder=d.defaults.secret_configured?'已加密保存，留空保持当前':'未配置，可填写 AppSecret';
+ document.getElementById('s_tpl').placeholder=d.defaults.template_configured?'已配置，留空保持当前':'未配置，可填写模板 ID';
+ document.getElementById('s_base').placeholder=d.defaults.public_base_url_configured?'已配置，留空保持当前':'未配置，可填写 https:// 地址';
+ renderTable();renderCustom();renderAudit(d.audit||[]);}
+document.getElementById('saveSettings').onclick=async()=>{try{const body={wx_appid:val('s_appid'),wx_appsecret:val('s_secret'),wx_template_id:val('s_tpl'),public_base_url:val('s_base'),new_site_auth:val('s_new')};await api('/api/admin/settings',{method:'PUT',body:JSON.stringify(body)});document.getElementById('setMsg').textContent='已保存';await load();}catch(e){document.getElementById('setMsg').textContent=e.message;}};
+document.getElementById('saveAccount').onclick=async()=>{try{const body={username:val('a_user'),current_password:document.getElementById('a_cur').value,new_password:document.getElementById('a_new').value};const d=await api('/api/admin/account',{method:'PUT',body:JSON.stringify(body)});alert(d.password_changed?'账号/密码已修改，请重新登录':'账号已修改，请重新登录');location.reload();}catch(e){document.getElementById('accMsg').textContent=e.message;}};
+function renderTable(){const tb=document.querySelector('#siteTable tbody');tb.innerHTML='';
+ for(const s of SITES){const list=s.members.length?s.members:[{openid:'',wx_name:'',auth_status:'inherit'}];
+  list.forEach((m,idx)=>{const id='r_'+s.site_id+'_'+idx;const tr=document.createElement('tr');
+   tr.innerHTML=`<td><input id="n_${id}" value="${esc(s.name)}"><div class="muted"><span class="pill">${s.online?'在线':'离线'}</span> ${esc(s.site_id)}</div></td>
+   <td><input id="w_${id}" value="${esc(m.wx_name||'')}" placeholder="${m.openid?'微信名称':'—'}"></td>
+   <td><div class="muted">${esc(m.openid||'未绑定')}</div></td>
+   <td><input type="number" min="1" id="m_${id}" value="${s.max_openids}"></td>
+   <td><label style="margin:0 0 2px">站点授权</label><select id="sa_${id}"><option value="pending">待授权</option><option value="approved">已授权</option><option value="denied">已禁止</option></select>
+   ${m.openid?`<label style="margin:4px 0 2px">用户授权</label><select id="ua_${id}"><option value="inherit">跟随站点</option><option value="approved">允许</option><option value="denied">禁止</option></select>`:''}</td>
+   <td><button data-save="${id}">保存</button><div class="muted" id="msg_${id}"></div></td>`;
+   tb.appendChild(tr);
+   document.getElementById('sa_'+id).value=s.default_auth;
+   if(m.openid) document.getElementById('ua_'+id).value=m.auth_status||'inherit';
+   tr.querySelector('[data-save]').onclick=async()=>{try{
+    await api('/api/admin/sites/'+encodeURIComponent(s.site_id),{method:'PUT',body:JSON.stringify({name:document.getElementById('n_'+id).value.trim(),default_auth:document.getElementById('sa_'+id).value,max_openids:parseInt(document.getElementById('m_'+id).value||'1',10)})});
+    if(m.openid) await api('/api/admin/sites/'+encodeURIComponent(s.site_id)+'/members/'+encodeURIComponent(m.openid),{method:'PUT',body:JSON.stringify({wx_name:document.getElementById('w_'+id).value.trim(),auth_status:document.getElementById('ua_'+id).value})});
+    document.getElementById('msg_'+id).textContent='已保存';await load();}catch(e){document.getElementById('msg_'+id).textContent=e.message;}};
+  });
  }
 }
-function renderAudit(rows){const el=document.getElementById('audit');el.innerHTML=rows.map(r=>`<div>${new Date(r.ts*1000).toLocaleString()} · ${esc(r.action)} · ${esc(r.detail)}</div>`).join('')||'暂无';}
+function renderCustom(){const box=document.getElementById('customSites');box.innerHTML='';
+ for(const s of SITES){const d=document.createElement('div');d.className='card';const id='c_'+s.site_id;
+  d.innerHTML=`<div class="row"><div><label>站点</label><div>${esc(s.name)} <span class="muted">${esc(s.site_id)}</span></div></div>
+  <div><label>启用自定义小程序</label><input type="checkbox" id="ce_${id}" ${s.custom_wx_enabled?'checked':''}></div>
+  <div><label>站点启用</label><input type="checkbox" id="se_${id}" ${s.site_enabled?'checked':''}></div>
+  <div><label>AppID</label><input id="ca_${id}" placeholder="${s.wx_appid?'已配置，留空保持':'留空保持/填写新值'}"></div>
+  <div><label>AppSecret</label><input id="cs_${id}" placeholder="${s.wx_secret_set?'已加密保存，留空保持':'留空保持/填写新值'}"></div>
+  <div><label>订阅模板 ID</label><input id="ct_${id}" placeholder="${s.wx_template_id?'已配置，留空保持':'留空保持/填写新值'}"></div></div>
+  <div style="margin-top:8px"><button data-csave="${id}">保存站点自定义小程序</button> <span class="muted" id="cm_${id}"></span></div>`;
+  box.appendChild(d);
+  d.querySelector('[data-csave]').onclick=async()=>{try{
+   const body={name:s.name,default_auth:s.default_auth,max_openids:s.max_openids,site_enabled:document.getElementById('se_'+id).checked,custom_wx_enabled:document.getElementById('ce_'+id).checked,wx_appid:document.getElementById('ca_'+id).value.trim(),wx_template_id:document.getElementById('ct_'+id).value.trim()};
+   const sec=document.getElementById('cs_'+id).value.trim();if(sec)body.wx_secret=sec;
+   await api('/api/admin/sites/'+encodeURIComponent(s.site_id),{method:'PUT',body:JSON.stringify(body)});document.getElementById('cm_'+id).textContent='已保存';await load();}catch(e){document.getElementById('cm_'+id).textContent=e.message;}};
+ }
+}
+function renderAudit(rows){document.getElementById('audit').innerHTML=rows.map(r=>`<div>${new Date(r.ts*1000).toLocaleString()} · ${esc(r.action)} · ${esc(r.detail)}</div>`).join('')||'暂无';}
 boot();
-</script></body></html>"""
+</script></body></html>
+"""
+
+
+def _admin_credential_tag() -> str:
+    return hashlib.sha256(str(setting_get("admin_password_hash", "")).encode("utf-8")).hexdigest()[:16]
 
 
 def _admin_cookie_ok(request: Request) -> Optional[float]:
@@ -1027,7 +1110,7 @@ def _admin_cookie_ok(request: Request) -> Optional[float]:
         return None
     if exp < time.time():
         return None
-    want = hmac.new(_master_key(), f"admin:{int(exp)}".encode(), hashlib.sha256).hexdigest()
+    want = hmac.new(_master_key(), f"admin:{int(exp)}:{_admin_credential_tag()}".encode(), hashlib.sha256).hexdigest()
     return exp if hmac.compare_digest(sig, want) else None
 
 
@@ -1036,7 +1119,7 @@ def _admin_require(request: Request, csrf: bool = False) -> float:
     if exp is None:
         raise HTTPException(status_code=401, detail="请先登录管理页")
     if csrf:
-        want = hmac.new(_master_key(), f"csrf:{int(exp)}".encode(), hashlib.sha256).hexdigest()
+        want = _admin_csrf(exp)
         got = request.headers.get("x-csrf-token", "")
         if not hmac.compare_digest(got, want):
             raise HTTPException(status_code=403, detail="CSRF token 无效")
@@ -1044,7 +1127,16 @@ def _admin_require(request: Request, csrf: bool = False) -> float:
 
 
 def _admin_csrf(exp: float) -> str:
-    return hmac.new(_master_key(), f"csrf:{int(exp)}".encode(), hashlib.sha256).hexdigest()
+    return hmac.new(_master_key(), f"csrf:{int(exp)}:{_admin_credential_tag()}".encode(), hashlib.sha256).hexdigest()
+
+
+def _admin_cookie_value(exp: float) -> str:
+    sig = hmac.new(_master_key(), f"admin:{int(exp)}:{_admin_credential_tag()}".encode(), hashlib.sha256).hexdigest()
+    return f"{int(exp)}.{sig}"
+
+
+def _admin_configured() -> bool:
+    return bool(setting_get("admin_password_hash", ""))
 
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -1052,27 +1144,73 @@ async def admin_page():
     return HTMLResponse(ADMIN_HTML)
 
 
+@app.get("/api/admin/status")
+async def admin_status():
+    return {"success": True, "data": {"configured": _admin_configured()}}
+
+
+@app.post("/api/admin/setup")
+async def admin_setup(request: Request, payload: Dict[str, Any]):
+    if _admin_configured():
+        raise HTTPException(status_code=409, detail="管理员账号已初始化")
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    if len(username) < 3 or len(username) > 40:
+        raise HTTPException(status_code=400, detail="账号长度需为 3-40 位")
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="密码至少 8 位")
+    setting_set("admin_username", username)
+    setting_set("admin_password_hash", hash_password(password))
+    exp = time.time() + 12 * 3600
+    resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp)}})
+    resp.set_cookie("relay_admin", _admin_cookie_value(exp), max_age=12 * 3600, httponly=True, secure=ADMIN_COOKIE_SECURE, samesite="strict", path="/")
+    audit("setup", "admin_created", {"username": username})
+    return resp
+
+
 @app.post("/api/admin/login")
 async def admin_login(request: Request, payload: Dict[str, Any]):
-    if not ADMIN_PASSWORD:
-        raise HTTPException(status_code=503, detail="管理密码未配置（RELAY_ADMIN_PASSWORD）")
+    if not _admin_configured():
+        raise HTTPException(status_code=409, detail="管理员账号尚未初始化，请先创建")
     ip = request.client.host if request.client else "?"
     cnt, until = _ADMIN_FAILS.get(ip, (0, 0.0))
     if time.time() < until:
         raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
-    if not hmac.compare_digest(str(payload.get("password") or ""), ADMIN_PASSWORD):
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    ok_user = hmac.compare_digest(username, setting_get("admin_username", ADMIN_USERNAME))
+    ok_pass = ok_user and verify_password(password, setting_get("admin_password_hash", ""))
+    if not ok_pass:
         cnt += 1
         until = time.time() + 600 if cnt >= 5 else 0.0
         _ADMIN_FAILS[ip] = (cnt, until)
-        audit(ip, "admin_login_failed", "")
-        raise HTTPException(status_code=401, detail="密码错误")
+        audit(ip, "admin_login_failed", {"username": username})
+        raise HTTPException(status_code=401, detail="账号或密码错误")
     _ADMIN_FAILS.pop(ip, None)
     exp = time.time() + 12 * 3600
-    cookie = f"{int(exp)}.{hmac.new(_master_key(), f'admin:{int(exp)}'.encode(), hashlib.sha256).hexdigest()}"
     resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp)}})
-    resp.set_cookie("relay_admin", cookie, max_age=12 * 3600, httponly=True, secure=ADMIN_COOKIE_SECURE, samesite="strict", path="/")
-    audit(ip, "admin_login_ok", "")
+    resp.set_cookie("relay_admin", _admin_cookie_value(exp), max_age=12 * 3600, httponly=True, secure=ADMIN_COOKIE_SECURE, samesite="strict", path="/")
+    audit(ip, "admin_login_ok", {"username": username})
     return resp
+
+
+@app.put("/api/admin/account")
+async def admin_account_update(request: Request, payload: Dict[str, Any]):
+    _admin_require(request, csrf=True)
+    current = str(payload.get("current_password") or "")
+    if not verify_password(current, setting_get("admin_password_hash", "")):
+        raise HTTPException(status_code=401, detail="当前密码错误")
+    new_username = str(payload.get("username", setting_get("admin_username", ADMIN_USERNAME)) or "").strip()
+    if len(new_username) < 3 or len(new_username) > 40:
+        raise HTTPException(status_code=400, detail="账号长度需为 3-40 位")
+    new_password = str(payload.get("new_password") or "")
+    if new_password and len(new_password) < 8:
+        raise HTTPException(status_code=400, detail="新密码至少 8 位")
+    setting_set("admin_username", new_username)
+    if new_password:
+        setting_set("admin_password_hash", hash_password(new_password))
+    audit("admin", "update_admin_account", {"username": new_username, "password_changed": bool(new_password)})
+    return {"success": True, "data": {"username": new_username, "password_changed": bool(new_password)}}
 
 
 @app.post("/api/admin/logout")
@@ -1092,7 +1230,7 @@ def _admin_overview() -> Dict[str, Any]:
     default = wx_default_config()
     sites = []
     for s in db_all("SELECT * FROM sites ORDER BY created_at ASC"):
-        members = db_all("SELECT openid, role, auth_status FROM memberships WHERE site_id=? ORDER BY created_at ASC", (s["site_id"],))
+        members = db_all("SELECT openid, role, auth_status, wx_name FROM memberships WHERE site_id=? ORDER BY created_at ASC", (s["site_id"],))
         sites.append({
             "site_id": s["site_id"], "name": s["name"], "online": s["site_id"] in sites_ws,
             "default_auth": s["default_auth"], "site_enabled": bool(int(s["site_enabled"] or 1)),
@@ -1100,15 +1238,17 @@ def _admin_overview() -> Dict[str, Any]:
             "wx_appid": s["wx_appid"] or "", "wx_secret_set": bool(s["wx_secret_enc"]),
             "wx_template_id": s["wx_template_id"] or "", "wx_state": s["wx_state"] or "trial",
             "max_openids": int(s["max_openids"] or 1),
-            "members": [{"openid": m["openid"], "role": m["role"], "auth_status": m["auth_status"] or "inherit"} for m in members],
+            "members": [{"openid": m["openid"], "role": m["role"], "auth_status": m["auth_status"] or "inherit", "wx_name": m["wx_name"] or ""} for m in members],
         })
     audit_rows = db_all("SELECT ts, actor, action, detail FROM admin_audit ORDER BY id DESC LIMIT 50")
     return {
         "defaults": {
-            "appid": default["appid"], "secret_set": bool(default["secret"]),
-            "template_id": default["template_id"], "state": default["state"],
-            "public_base_url": default["public_base_url"], "new_site_auth": setting_get("new_site_auth", "pending"),
+            "appid_configured": bool(default["appid"]), "secret_configured": bool(default["secret"]),
+            "template_configured": bool(default["template_id"]),
+            "public_base_url_configured": bool(default["public_base_url"]),
+            "new_site_auth": setting_get("new_site_auth", "pending"),
         },
+        "admin": {"username": setting_get("admin_username", ADMIN_USERNAME)},
         "sites": sites,
         "audit": [{"ts": r["ts"], "actor": r["actor"], "action": r["action"], "detail": r["detail"]} for r in audit_rows],
     }
@@ -1123,13 +1263,13 @@ async def admin_overview(request: Request):
 @app.put("/api/admin/settings")
 async def admin_settings(request: Request, payload: Dict[str, Any]):
     _admin_require(request, csrf=True)
-    for key in ("wx_appid", "wx_template_id", "wx_state", "public_base_url"):
+    for key in ("wx_appid", "wx_template_id", "public_base_url"):
         if key in payload:
             value = str(payload[key] or "").strip()
-            if key == "public_base_url" and value and not value.startswith("https://"):
+            if not value:
+                continue  # 留空保持当前/默认配置
+            if key == "public_base_url" and not value.startswith("https://"):
                 raise HTTPException(status_code=400, detail="public_base_url 必须为 https:// 地址")
-            if key == "wx_state" and value not in ("developer", "trial", "formal"):
-                raise HTTPException(status_code=400, detail="wx_state 无效")
             setting_set(key, value)
     if str(payload.get("wx_appsecret") or "").strip():
         setting_set("wx_appsecret", str(payload["wx_appsecret"]).strip(), encrypted=True)
@@ -1163,11 +1303,9 @@ async def admin_site_update(site_id: str, request: Request, payload: Dict[str, A
         max_openids = max(1, int(payload.get("max_openids", row["max_openids"] or 1)))
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="max_openids 无效")
-    wx_appid = str(payload.get("wx_appid", row["wx_appid"] or "") or "").strip()
-    wx_tpl = str(payload.get("wx_template_id", row["wx_template_id"] or "") or "").strip()
-    wx_state = str(payload.get("wx_state", row["wx_state"] or "trial") or "trial")
-    if wx_state not in ("developer", "trial", "formal"):
-        raise HTTPException(status_code=400, detail="wx_state 无效")
+    wx_appid = str(payload.get("wx_appid") or "").strip() or str(row["wx_appid"] or "")
+    wx_tpl = str(payload.get("wx_template_id") or "").strip() or str(row["wx_template_id"] or "")
+    wx_state = str(row["wx_state"] or "formal")
     wx_secret_enc = row["wx_secret_enc"] or ""
     if str(payload.get("wx_secret") or "").strip():
         wx_secret_enc = enc_secret(str(payload["wx_secret"]).strip())
@@ -1188,12 +1326,13 @@ async def admin_member_update(site_id: str, openid: str, request: Request, paylo
     status = str(payload.get("auth_status") or "inherit")
     if status not in ("inherit", "approved", "denied"):
         raise HTTPException(status_code=400, detail="auth_status 无效")
-    row = db_row("SELECT 1 FROM memberships WHERE site_id=? AND openid=?", (site_id, openid))
+    row = db_row("SELECT wx_name FROM memberships WHERE site_id=? AND openid=?", (site_id, openid))
     if not row:
         raise HTTPException(status_code=404, detail="绑定关系不存在")
-    db_run("UPDATE memberships SET auth_status=? WHERE site_id=? AND openid=?", (status, site_id, openid))
-    audit("admin", "update_member_auth", {"site_id": site_id, "openid": openid, "auth_status": status})
-    return {"success": True, "data": {"site_id": site_id, "openid": openid, "auth_status": status}}
+    wx_name = str(payload.get("wx_name", row["wx_name"] or "") or "").strip()[:64]
+    db_run("UPDATE memberships SET auth_status=?, wx_name=? WHERE site_id=? AND openid=?", (status, wx_name, site_id, openid))
+    audit("admin", "update_member_auth", {"site_id": site_id, "openid": openid, "auth_status": status, "wx_name": wx_name})
+    return {"success": True, "data": {"site_id": site_id, "openid": openid, "auth_status": status, "wx_name": wx_name}}
 
 
 @app.exception_handler(HTTPException)
