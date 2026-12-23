@@ -157,6 +157,10 @@ def setting_set(key: str, value: str, encrypted: bool = False) -> None:
     )
 
 
+def setting_del(key: str) -> None:
+    db_run("DELETE FROM settings WHERE key=?", (key,))
+
+
 def audit(actor: str, action: str, detail: Any = "") -> None:
     try:
         db_run(
@@ -322,12 +326,13 @@ def site_public_dict(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def wx_default_config() -> Dict[str, str]:
+    # 服务端 env 中是部署者自己的默认小程序；管理页填写的新值写入 *_override 覆盖它
     return {
-        "appid": setting_get("wx_appid", WX_APPID).strip(),
-        "secret": setting_get("wx_appsecret", WX_SECRET).strip(),
-        "template_id": setting_get("wx_template_id", WX_TEMPLATE_ID).strip(),
-        "state": setting_get("wx_state", WX_STATE).strip() or "trial",
-        "public_base_url": setting_get("public_base_url", PUBLIC_BASE_URL).strip().rstrip("/"),
+        "appid": setting_get("wx_appid_override", WX_APPID).strip(),
+        "secret": setting_get("wx_appsecret_override", WX_SECRET).strip(),
+        "template_id": setting_get("wx_template_id_override", WX_TEMPLATE_ID).strip(),
+        "state": setting_get("wx_state", WX_STATE).strip() or "formal",
+        "public_base_url": setting_get("public_base_url_override", PUBLIC_BASE_URL).strip().rstrip("/"),
     }
 
 
@@ -990,7 +995,7 @@ td input,td select{width:100%;font-size:12px;padding:5px}
 <label>密码</label><input id="lp" type="password" autocomplete="current-password" style="width:100%" placeholder="密码">
 <p class="muted" id="loginMsg"></p><button id="loginBtn" style="width:100%">登录</button></div>
 <div id="app"><div style="display:flex;justify-content:space-between;align-items:center"><h1>微信互联中转 · 网关管理</h1><button class="sec" id="logout">退出</button></div>
-<div class="card"><h2>默认小程序配置（填入新值覆盖，AppSecret 加密存储）</h2>
+<div class="card"><h2>默认小程序配置（仅显示已覆盖的值；留空使用默认）</h2>
 <div class="row"><div><label>AppID</label><input id="s_appid" placeholder="可留空，填入覆盖当前"></div>
 <div><label>AppSecret（留空不修改）</label><input id="s_secret" placeholder="已加密保存，留空不修改"></div>
 <div><label>订阅模板 ID</label><input id="s_tpl" placeholder="可留空，填入覆盖当前"></div>
@@ -1029,7 +1034,10 @@ async function boot(){try{const d=await api('/api/admin/me');csrf=d.csrf;showApp
 async function load(){const d=await api('/api/admin/overview');SITES=d.sites||[];
  s_appid.value=(d.defaults&&d.defaults.appid)||'';s_secret.value='';s_tpl.value=(d.defaults&&d.defaults.template_id)||'';s_base.value=(d.defaults&&d.defaults.public_base_url)||'';s_new.value=(d.defaults&&d.defaults.new_site_auth)||'pending';
  document.getElementById('a_user').value=(d.admin&&d.admin.username)||'';
- document.getElementById('s_secret').placeholder=d.defaults.secret_configured?'已加密保存，留空不修改':'未配置，可填写 AppSecret';
+ document.getElementById('s_appid').placeholder=d.defaults.appid_overridden?'已覆盖，清空并保存恢复默认':'留空使用默认小程序配置';
+ document.getElementById('s_secret').placeholder=d.defaults.secret_overridden?'已覆盖并加密保存，留空不修改':(d.defaults.secret_configured?'留空使用默认小程序密钥':'未配置，可填写 AppSecret');
+ document.getElementById('s_tpl').placeholder=d.defaults.template_overridden?'已覆盖，清空并保存恢复默认':'留空使用默认小程序配置';
+ document.getElementById('s_base').placeholder=d.defaults.public_base_url_overridden?'已覆盖，清空并保存恢复默认':'留空使用默认小程序配置';
  renderTable();renderAudit(d.audit||[]);}
 document.getElementById('saveSettings').onclick=async()=>{try{const body={wx_appid:val('s_appid'),wx_appsecret:val('s_secret'),wx_template_id:val('s_tpl'),public_base_url:val('s_base'),new_site_auth:val('s_new')};await api('/api/admin/settings',{method:'PUT',body:JSON.stringify(body)});document.getElementById('setMsg').textContent='已保存';await load();}catch(e){document.getElementById('setMsg').textContent=e.message;}};
 document.getElementById('saveAccount').onclick=async()=>{try{const body={username:val('a_user'),current_password:document.getElementById('a_cur').value,new_password:document.getElementById('a_new').value};const d=await api('/api/admin/account',{method:'PUT',body:JSON.stringify(body)});alert(d.password_changed?'账号/密码已修改，请重新登录':'账号已修改，请重新登录');location.reload();}catch(e){document.getElementById('accMsg').textContent=e.message;}};
@@ -1070,9 +1078,8 @@ def _admin_credential_tag() -> str:
     return hashlib.sha256(str(setting_get("admin_password_hash", "")).encode("utf-8")).hexdigest()[:16]
 
 
-def _admin_cookie_ok(request: Request) -> Optional[float]:
-    raw = request.cookies.get("relay_admin", "")
-    if "." not in raw:
+def _admin_token_ok(raw: str) -> Optional[float]:
+    if not raw or "." not in raw:
         return None
     exp_s, sig = raw.split(".", 1)
     try:
@@ -1085,8 +1092,22 @@ def _admin_cookie_ok(request: Request) -> Optional[float]:
     return exp if hmac.compare_digest(sig, want) else None
 
 
-def _admin_require(request: Request, csrf: bool = False) -> float:
+def _admin_cookie_ok(request: Request) -> Optional[float]:
+    return _admin_token_ok(request.cookies.get("relay_admin", ""))
+
+
+def _admin_request_exp(request: Request) -> Optional[float]:
     exp = _admin_cookie_ok(request)
+    if exp is not None:
+        return exp
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return _admin_token_ok(auth[7:].strip())
+    return None
+
+
+def _admin_require(request: Request, csrf: bool = False) -> float:
+    exp = _admin_request_exp(request)
     if exp is None:
         raise HTTPException(status_code=401, detail="请先登录管理页")
     if csrf:
@@ -1133,7 +1154,7 @@ async def admin_setup(request: Request, payload: Dict[str, Any]):
     setting_set("admin_username", username)
     setting_set("admin_password_hash", hash_password(password))
     exp = time.time() + 12 * 3600
-    resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp)}})
+    resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp), "token": _admin_cookie_value(exp)}})
     resp.set_cookie("relay_admin", _admin_cookie_value(exp), max_age=12 * 3600, httponly=True, secure=ADMIN_COOKIE_SECURE, samesite="strict", path="/")
     audit("setup", "admin_created", {"username": username})
     return resp
@@ -1159,7 +1180,7 @@ async def admin_login(request: Request, payload: Dict[str, Any]):
         raise HTTPException(status_code=401, detail="账号或密码错误")
     _ADMIN_FAILS.pop(ip, None)
     exp = time.time() + 12 * 3600
-    resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp)}})
+    resp = JSONResponse({"success": True, "data": {"csrf": _admin_csrf(exp), "token": _admin_cookie_value(exp)}})
     resp.set_cookie("relay_admin", _admin_cookie_value(exp), max_age=12 * 3600, httponly=True, secure=ADMIN_COOKIE_SECURE, samesite="strict", path="/")
     audit(ip, "admin_login_ok", {"username": username})
     return resp
@@ -1212,11 +1233,16 @@ def _admin_overview() -> Dict[str, Any]:
             ],
         })
     audit_rows = db_all("SELECT ts, actor, action, detail FROM admin_audit ORDER BY id DESC LIMIT 50")
+    appid_ov = setting_get("wx_appid_override", "")
+    tpl_ov = setting_get("wx_template_id_override", "")
+    base_ov = setting_get("public_base_url_override", "")
     return {
         "defaults": {
-            "appid": default["appid"], "secret_configured": bool(default["secret"]),
-            "template_id": default["template_id"],
-            "public_base_url": default["public_base_url"],
+            "appid": appid_ov, "appid_overridden": bool(appid_ov),
+            "secret_configured": bool(default["secret"]),
+            "secret_overridden": bool(setting_get("wx_appsecret_override", "")),
+            "template_id": tpl_ov, "template_overridden": bool(tpl_ov),
+            "public_base_url": base_ov, "public_base_url_overridden": bool(base_ov),
             "new_site_auth": setting_get("new_site_auth", "pending"),
         },
         "admin": {"username": setting_get("admin_username", ADMIN_USERNAME)},
@@ -1234,14 +1260,22 @@ async def admin_overview(request: Request):
 @app.put("/api/admin/settings")
 async def admin_settings(request: Request, payload: Dict[str, Any]):
     _admin_require(request, csrf=True)
-    for key in ("wx_appid", "wx_template_id", "public_base_url"):
+    key_map = {
+        "wx_appid": "wx_appid_override",
+        "wx_template_id": "wx_template_id_override",
+        "public_base_url": "public_base_url_override",
+    }
+    for key, ov_key in key_map.items():
         if key in payload:
             value = str(payload[key] or "").strip()
             if key == "public_base_url" and value and not value.startswith("https://"):
                 raise HTTPException(status_code=400, detail="public_base_url 必须为 https:// 地址")
-            setting_set(key, value)
+            if value:
+                setting_set(ov_key, value)
+            else:
+                setting_del(ov_key)  # 清空即恢复部署者默认小程序配置
     if str(payload.get("wx_appsecret") or "").strip():
-        setting_set("wx_appsecret", str(payload["wx_appsecret"]).strip(), encrypted=True)
+        setting_set("wx_appsecret_override", str(payload["wx_appsecret"]).strip(), encrypted=True)
     if "new_site_auth" in payload:
         v = str(payload["new_site_auth"] or "")
         if v not in ("pending", "approved"):
