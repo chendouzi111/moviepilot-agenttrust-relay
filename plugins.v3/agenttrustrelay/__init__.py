@@ -1,0 +1,571 @@
+"""AgentTrustRelay：把本机 MoviePilot 通过出站 WSS 长连接接到 Relay Gateway。
+
+- NAS 不需要公网 IP
+- 端到端加密：Gateway 只转发 {site_id, device_id, 密文}；解密只在本插件与小程序之间
+- 配对：插件生成一次性二维码（微信扫码），绑定 openid ↔ 站点设备
+"""
+import base64
+import json
+import os
+import secrets
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import Depends
+
+from app.plugins import _PluginBase
+from app.schemas.token import TokenPayload
+from app.sdk.logging import logger
+from app.sdk.security import verify_token
+
+_PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+_VENDOR_DIR = os.path.join(_PKG_DIR, "vendor")
+if _VENDOR_DIR not in sys.path:
+    sys.path.insert(0, _VENDOR_DIR)
+if _PKG_DIR not in sys.path:
+    sys.path.insert(0, _PKG_DIR)
+
+try:
+    from .relay_core import RelayConnectorCore, b64e, fingerprint_of
+except Exception:  # pragma: no cover
+    from relay_core import RelayConnectorCore, b64e, fingerprint_of
+
+try:
+    from .trust_api import TrustApiMixin
+except Exception:  # pragma: no cover
+    from trust_api import TrustApiMixin
+
+
+class AgentTrustRelay(TrustApiMixin, _PluginBase):
+    """MoviePilot 微信小程序连接器（端到端加密）+ 小程序整套管理能力（授信/通知/推送/站点/插件/系统）。"""
+
+    plugin_name = "微信互联中转"
+    plugin_desc = "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
+    plugin_icon = "agenttrustrelay.png"
+    plugin_version = "1.0.0"
+    plugin_label = "工具,微信,中转"
+    plugin_author = "chendouzi"
+    author_url = "https://github.com/chendouzi111"
+    plugin_config_prefix = "agenttrustrelay_"
+    plugin_order = 101
+    auth_level = 1
+
+    _enabled = False
+    _gateway_url = ""
+    _site_name = ""
+    _core: Optional[RelayConnectorCore] = None
+    _identity: Dict[str, str] = {}
+    _devices: Dict[str, str] = {}
+    _lock = threading.RLock()
+
+    def init_plugin(self, config: Optional[dict] = None):
+        self.stop_service()
+        self._enabled = False
+        self._gateway_url = ""
+        self._site_name = ""
+        if not config:
+            self.init_trust_config({})
+            return
+        self._enabled = bool(config.get("enabled"))
+        self._gateway_url = str(config.get("gateway_url") or "").strip()
+        self._site_name = str(config.get("site_name") or "").strip()[:64]
+        self.init_trust_config(config)
+        self._prepare_identity()
+        if self._enabled and self._gateway_url:
+            self._start_core()
+
+    def get_state(self) -> bool:
+        return self._enabled
+
+    def _prepare_identity(self) -> None:
+        """加载或生成站点身份（X25519 密钥对 + site_id + secret），持久化到插件数据。"""
+        try:
+            data = self.get_data("identity") or {}
+        except Exception:
+            data = {}
+        if isinstance(data, dict) and data.get("site_id") and data.get("priv") and data.get("secret"):
+            self._identity = dict(data)
+            if self._site_name and self._identity.get("name") != self._site_name:
+                self._identity["name"] = self._site_name
+                try:
+                    self.save_data("identity", self._identity)
+                except Exception:
+                    pass
+        else:
+            from nacl.public import PrivateKey
+
+            priv = PrivateKey.generate()
+            pub = base64.b64encode(bytes(priv.public_key)).decode("ascii")
+            self._identity = {
+                "site_id": "site_" + secrets.token_hex(8),
+                "secret": secrets.token_urlsafe(24),
+                "priv": base64.b64encode(bytes(priv)).decode("ascii"),
+                "pub": pub,
+                "name": self._site_name or "MoviePilot NAS",
+            }
+            try:
+                self.save_data("identity", self._identity)
+            except Exception as error:  # noqa: BLE001
+                logger.error(f"微信互联中转：保存站点身份失败：{error}")
+        if not self._identity.get("name"):
+            self._identity["name"] = "MoviePilot NAS"
+        try:
+            devs = self.get_data("devices") or {}
+            self._devices = {str(k): str(v) for k, v in devs.items()} if isinstance(devs, dict) else {}
+        except Exception:
+            self._devices = {}
+
+    def _save_devices(self, devices: Dict[str, str]) -> None:
+        self._devices = dict(devices)
+        try:
+            self.save_data("devices", self._devices)
+        except Exception as error:  # noqa: BLE001
+            logger.error(f"微信互联中转：保存设备列表失败：{error}")
+
+    def _start_core(self) -> None:
+        with self._lock:
+            if self._core is not None and self._core.is_alive():
+                return
+            self._core = RelayConnectorCore(
+                gateway_url=self._gateway_url,
+                identity=self._identity,
+                devices=self._devices,
+                save_devices=self._save_devices,
+            )
+            self._core.start()
+            logger.info(f"微信互联中转：连接器已启动 site_id={self._core.site_id} 指纹={self._core.share_code}")
+
+    def _ensure_core(self) -> None:
+        if not (self._enabled and self._gateway_url):
+            return
+        if self._core is None or not self._core.is_alive():
+            self._start_core()
+
+    def get_service(self) -> Optional[List[Dict[str, Any]]]:
+        services: List[Dict[str, Any]] = []
+        try:
+            from apscheduler.triggers.interval import IntervalTrigger
+
+            if self._enabled and self._gateway_url:
+                services.append(
+                    {
+                        "id": "AgentTrustRelay.Watchdog",
+                        "name": "微信互联中转 - 连接守护",
+                        "trigger": IntervalTrigger(seconds=30),
+                        "func": self._ensure_core,
+                        "kwargs": {},
+                    }
+                )
+            if self._enabled and self._wx_config_ready():
+                services.append(
+                    {
+                        "id": "AgentTrustRelay.WxSubscribePush",
+                        "name": "微信互联中转 - 微信订阅消息推送",
+                        "trigger": IntervalTrigger(seconds=15),
+                        "func": self.wx_push_pending,
+                        "kwargs": {},
+                    }
+                )
+        except Exception as error:  # noqa: BLE001
+            logger.error(f"微信互联中转：注册后台服务失败：{error}")
+        return services
+
+    def stop_service(self) -> None:
+        with self._lock:
+            core = self._core
+            self._core = None
+        if core is not None:
+            try:
+                core.stop()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ gateway HTTP helpers
+    def _http_base(self) -> str:
+        url = self._gateway_url
+        if url.startswith("wss://"):
+            url = "https://" + url[6:]
+        elif url.startswith("ws://"):
+            url = "http://" + url[5:]
+        parsed = urllib.parse.urlparse(url)
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    def _create_pair_qr(self) -> Dict[str, Any]:
+        if not self._identity.get("site_id"):
+            self._prepare_identity()
+        # 配置了 site_name 时同步更新
+        if self._site_name and self._core is not None:
+            self._core.identity["name"] = self._site_name
+        url = self._http_base() + "/api/relay/site/pair/create"
+        req = urllib.request.Request(
+            url,
+            method="POST",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "X-Site-Id": self._identity["site_id"],
+                "X-Site-Secret": self._identity["secret"],
+            },
+        )
+        # 不走系统代理，直连 Gateway（NAS 可直连公网）
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            try:
+                body = json.loads(error.read().decode("utf-8"))
+                detail = body.get("detail") or body.get("message") or str(error.code)
+            except Exception:
+                detail = str(error.code)
+            raise RuntimeError(str(detail))
+        if not data.get("success"):
+            raise RuntimeError(str(data.get("message") or "生成绑定码失败"))
+        return data.get("data") or {}
+
+    # ------------------------------------------------------------------ API
+    @staticmethod
+    def _is_admin(payload: TokenPayload) -> bool:
+        return bool(payload and payload.super_user)
+
+    def _status_dict(self) -> Dict[str, Any]:
+        core = self._core
+        self._prepare_identity()
+        connected = bool(core and core.connected)
+        return {
+            "enabled": self._enabled,
+            "gateway_url": self._gateway_url,
+            "site_id": self._identity.get("site_id"),
+            "share_code": fingerprint_of(self._identity.get("pub", "")),
+            "site_name": self._identity.get("name"),
+            "connected": connected,
+            "devices": len(self._devices),
+            "last_error": (core.last_error if core else ""),
+        }
+
+    def api_relay_status(self, payload: TokenPayload = Depends(verify_token)) -> Dict[str, Any]:
+        if not self._is_admin(payload):
+            return {"success": False, "message": "暂不可用"}
+        return {"success": True, "data": self._status_dict()}
+
+    def api_relay_pair_qr(self, payload: TokenPayload = Depends(verify_token)) -> Dict[str, Any]:
+        if not self._is_admin(payload):
+            return {"success": False, "message": "暂不可用"}
+        if not (self._enabled and self._gateway_url):
+            return {"success": False, "message": "插件未启用或未配置 Gateway 地址"}
+        if not self._devices and self._core is not None and not self._core.connected:
+            # 首次配对需要 Connector 在线注册站点
+            return {"success": False, "message": "连接器尚未连上 Gateway，请稍后重试"}
+        try:
+            data = self._create_pair_qr()
+        except Exception as error:  # noqa: BLE001
+            return {"success": False, "message": f"生成绑定二维码失败：{error}"}
+        data["share_code"] = fingerprint_of(self._identity.get("pub", ""))
+        # 本次绑定二维码专属的随机安全码（每次生成都不同，120 秒过期）
+        data["confirm_code"] = data.get("confirm_code") or ""
+        data["site_id"] = self._identity.get("site_id")
+        data["connected"] = bool(self._core and self._core.connected)
+        return {"success": True, "data": data}
+
+    def api_relay_unpair(self, device_id: str = "", payload: TokenPayload = Depends(verify_token)) -> Dict[str, Any]:
+        if not self._is_admin(payload):
+            return {"success": False, "message": "暂不可用"}
+        device_id = str(device_id or "").strip()
+        if not device_id or device_id not in self._devices:
+            return {"success": False, "message": "设备不存在"}
+        devs = dict(self._devices)
+        devs.pop(device_id, None)
+        self._save_devices(devs)
+        if self._core is not None:
+            self._core.devices = dict(devs)
+        return {"success": True, "message": "已解绑设备"}
+
+    def get_api(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "path": "/relay/status",
+                "endpoint": self.api_relay_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "中转连接状态（仅管理员）",
+            },
+            {
+                "path": "/relay/pair/qr",
+                "endpoint": self.api_relay_pair_qr,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "生成微信绑定二维码（仅管理员）",
+            },
+            {
+                "path": "/relay/unpair",
+                "endpoint": self.api_relay_unpair,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "解绑设备（仅管理员）",
+            },
+            {
+                "path": "/trusted",
+                "endpoint": self.api_trusted,
+                "methods": ["GET"],
+                "auth": "apikey",
+                "summary": "查询授信用户名单",
+            },
+            {
+                "path": "/check",
+                "endpoint": self.api_check,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "校验当前登录用户是否可使用智能体",
+            },
+            {
+                "path": "/notifications",
+                "endpoint": self.api_notifications,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询当前登录用户的最近通知",
+            },
+            {
+                "path": "/wx/bind",
+                "endpoint": self.api_wx_bind,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "绑定当前用户的微信 openid（wx.login code 换取）",
+            },
+            {
+                "path": "/wx/quota",
+                "endpoint": self.api_wx_quota,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "上报微信订阅消息授权次数",
+            },
+            {
+                "path": "/wx/status",
+                "endpoint": self.api_wx_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询微信绑定与剩余推送次数",
+            },
+            {
+                "path": "/site/status",
+                "endpoint": self.api_site_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "站点状态与用户数据（仅管理员）",
+            },
+            {
+                "path": "/site/signin/start",
+                "endpoint": self.api_site_signin_start,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "开始站点签到（仅管理员）",
+            },
+            {
+                "path": "/site/signin/result",
+                "endpoint": self.api_site_signin_result,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询站点签到结果（仅管理员）",
+            },
+            {
+                "path": "/site/refresh/start",
+                "endpoint": self.api_site_refresh_start,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "开始站点刷新（连接测试 + 用户数据，仅管理员）",
+            },
+            {
+                "path": "/site/refresh/result",
+                "endpoint": self.api_site_refresh_result,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询站点刷新结果（仅管理员）",
+            },
+            {
+                "path": "/site/keep/start",
+                "endpoint": self.api_site_keep_start,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "开始保号现场查询：刷新站点用户数据并计算缺口（仅管理员）",
+            },
+            {
+                "path": "/site/keep/result",
+                "endpoint": self.api_site_keep_result,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询保号现场查询结果（仅管理员）",
+            },
+            {
+                "path": "/admin/plugins",
+                "endpoint": self.api_admin_plugins,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "已安装插件列表（仅管理员）",
+            },
+            {
+                "path": "/admin/plugin/toggle",
+                "endpoint": self.api_admin_plugin_toggle,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "启用/停用插件（仅管理员）",
+            },
+            {
+                "path": "/admin/plugin/reload",
+                "endpoint": self.api_admin_plugin_reload,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "重载插件（仅管理员）",
+            },
+            {
+                "path": "/admin/system",
+                "endpoint": self.api_admin_system,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "系统状态摘要（仅管理员）",
+            },
+            {
+                "path": "/net/check",
+                "endpoint": self.api_net_check,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "网络状态检测：GitHub 等（仅管理员）",
+            },
+        ]
+
+    # ------------------------------------------------------------------ UI
+    def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
+        return [
+            {
+                "component": "VForm",
+                "content": [
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 6},
+                                "content": [
+                                    {
+                                        "component": "VSwitch",
+                                        "props": {
+                                            "model": "enabled",
+                                            "label": "启用插件",
+                                            "hint": "启用后自动连接 Relay Gateway",
+                                            "persistent-hint": True,
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 6},
+                                "content": [
+                                    {
+                                        "component": "VTextField",
+                                        "props": {
+                                            "model": "gateway_url",
+                                            "label": "Gateway WebSocket 地址",
+                                            "placeholder": "wss://relay.example.com/api/relay/connector/ws",
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 6},
+                                "content": [
+                                    {
+                                        "component": "VTextField",
+                                        "props": {
+                                            "model": "site_name",
+                                            "label": "站点显示名称",
+                                            "placeholder": "我家的 NAS",
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            },
+        ] + self.get_trust_form_fields(), {
+            "enabled": False,
+            "gateway_url": "",
+            "site_name": "我家的 NAS",
+            "trusted_users": [],
+            "wechat_appid": "",
+            "wechat_appsecret": "",
+            "wechat_template_id": "",
+            "wechat_state": "trial",
+        }
+
+    def get_page(self) -> Optional[List[dict]]:
+        if not self._enabled:
+            return [
+                {
+                    "component": "VAlert",
+                    "props": {"type": "warning", "variant": "tonal", "text": "插件未启用。"},
+                }
+            ]
+        status = self._status_dict()
+        comps: List[dict] = [
+            {
+                "component": "VAlert",
+                "props": {
+                    "type": "success" if status["connected"] else "warning",
+                    "variant": "tonal",
+                    "text": f"Gateway 连接：{'已连接' if status['connected'] else '未连接'} · 站点 {status['site_id']} · 已绑定设备 {status['devices']} 台",
+                },
+            }
+        ]
+        if not status["connected"]:
+            comps.append(
+                {
+                    "component": "VAlert",
+                    "props": {
+                        "type": "info",
+                        "variant": "tonal",
+                        "text": "正在连接 Gateway（检查 Gateway 地址与网络）。连接成功后刷新本页即可生成绑定二维码。",
+                    },
+                }
+            )
+            return comps
+        try:
+            data = self._create_pair_qr()
+            comps.append(
+                {
+                    "component": "VAlert",
+                    "props": {
+                        "type": "info",
+                        "variant": "tonal",
+                        "text": f"请用微信打开「MoviePilot 助手」小程序，点「绑定 NAS」扫描下方二维码。本次安全码：{data.get('confirm_code') or '-'}（每次刷新随机生成，有效期 {data.get('expires_in', 120)} 秒），请与小程序里显示的安全码核对一致后确认绑定。",
+                    },
+                }
+            )
+            comps.append(
+                {
+                    "component": "VImg",
+                    "props": {
+                        "src": data.get("qr_data_uri") or "",
+                        "width": 240,
+                        "height": 240,
+                        "alt": "微信绑定二维码",
+                    },
+                }
+            )
+        except Exception as error:  # noqa: BLE001
+            comps.append(
+                {
+                    "component": "VAlert",
+                    "props": {
+                        "type": "error",
+                        "variant": "tonal",
+                        "text": f"生成绑定二维码失败：{error}",
+                    },
+                }
+            )
+        comps.extend(self.get_trust_page_components())
+        return comps

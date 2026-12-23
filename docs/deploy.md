@@ -1,0 +1,108 @@
+# 部署指南
+
+## 1. 部署 Relay Gateway（公网服务器）
+
+### 目录准备
+
+把 `gateway/` 上传到服务器 `/opt/relay-gateway`：
+
+```bash
+/opt/relay-gateway/
+├─ app.py
+├─ requirements.txt
+├─ Dockerfile
+├─ docker-compose.yml
+├─ nginx-relay.conf
+└─ .env
+```
+
+`.env`（权限 600）：
+
+```dotenv
+RELAY_WX_APPID=wx你的小程序AppID
+RELAY_WX_SECRET=你的小程序AppSecret
+```
+
+### 启动容器
+
+```bash
+cd /opt/relay-gateway
+docker compose up -d --build
+docker ps --filter name=relay-gateway
+```
+
+容器监听 `127.0.0.1:18787`，SQLite 数据在 `/opt/relay-gateway/data/relay.db`。
+
+### Nginx + HTTPS
+
+参考 `gateway/nginx-relay.conf`：
+
+- `/api/relay/connector/ws`：WebSocket Upgrade，`proxy_read_timeout 3600s`
+- `/api/relay/rpc/`：关闭 `proxy_buffering`、`proxy_request_buffering`、`gzip`，`proxy_read_timeout 3600s`
+- `/api/relay/`：普通反代
+- `/`：返回 404
+
+配置 HTTPS 证书（Let's Encrypt / acme.sh / 宝塔均可），然后：
+
+```bash
+nginx -t && nginx -s reload
+curl https://relay.jyking.top/api/relay/healthz
+# {"ok":true,"sites_online":0}  （NAS 插件连上后 sites_online 变为 1）
+```
+
+## 2. 安装 AgentTrustRelay 插件（NAS）
+
+1. 复制插件到 MoviePilot 本地插件目录：
+
+```bash
+cp -r plugins.v3/agenttrustrelay /config/local-plugins/plugins.v3/
+```
+
+2. 合并 `package.v3.json` 到 `/config/local-plugins/package.v3.json`。
+3. 安装/重装：
+
+```bash
+curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=true" \
+  -H "X-API-KEY: <API_TOKEN>"
+```
+
+4. 在插件页配置并保存：
+
+- `enabled: true`
+- `gateway_url: wss://relay.jyking.top/api/relay/connector/ws`
+- `site_name: 我家的 NAS`
+- `trusted_users`：可使用智能体的普通用户
+- 微信推送：`wechat_appid`、`wechat_appsecret`、`wechat_template_id`、`wechat_state`（体验版 `trial` / 正式版 `formal`）
+
+5. 验证：
+
+```bash
+curl "http://127.0.0.1:3000/api/v1/plugin/AgentTrustRelay/relay/status" \
+  -H "X-API-KEY: <API_TOKEN>"
+# connected=true, site_id=site_xxx, devices=0
+```
+
+## 3. 绑定小程序
+
+1. 在插件页「微信互联中转」打开绑定二维码（页面显示本次安全码，120 秒有效）。
+2. 打开共享版小程序 → 点「绑定 NAS（扫码）」→ 扫描二维码。
+3. 核对弹窗中的安全码与插件页一致 → 确认绑定。
+4. 选择 NAS → 用 MoviePilot 账号登录。
+
+## 4. 停用旧插件（可选）
+
+共享版只需要 `AgentTrustRelay`。以下插件可以停用：
+
+- `AgentTrust`（智能体授信）
+- `PTSiteSignIn`（PT 站点签到）
+- `PTDepilerMp`（PT 站点保号状态）
+
+> 注意：`PTDepilerMp` 的 `get_state()` 恒返回 True，仅改配置 `enabled=false` 不会真正停用，需要在插件管理里停用插件实例。
+
+## 5. 常见问题
+
+- **插件页不显示二维码**：确认 `connected=true`；首次配对需要连接器在线。
+- **Gateway 返回 502/504**：检查 NAS 连接器是否在线（`/api/relay/healthz` 的 `sites_online`）。
+- **推送失败**：检查 AppID/AppSecret/模板 ID、用户是否授权订阅消息、剩余额度。
+- **保号/签到接口报错**：确认插件版本 ≥ 1.0.0；保号规则已内置，签到会本地构造 `PTSiteSignIn` 实例执行。
+- **插件重载提示「插件变更正忙」**：本地插件同步需要几秒，稍后重试即可。

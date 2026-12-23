@@ -1,0 +1,15 @@
+# 更新日志
+
+## AgentTrustRelay v1.0.0 (2026-12-23)
+
+- 共享版（方案 C）「微信互联中转」插件 1.0.0：集成原 AgentTrust 全部能力（授信名单/校验、通知聚合、微信订阅消息推送、站点状态/签到/刷新/保号查询、插件管理、系统状态、GitHub 网络检测）。
+- 保号查询内置 PT 站点保号状态规则（`deps/ptdepiler_rules/`，258 个站点规则），不依赖 PTDepilerMp。
+- 站点签到自给执行：优先复用已加载的 `PTSiteSignIn` 实例，否则本地构造实例执行。
+- 绑定二维码每次随机生成 `confirm_code`（本次安全码），120 秒有效。
+- 微信订阅消息推送：下载开始事件缺少主演/评分时，按片名+年份搜索媒体详情补齐。
+- 新增 Relay Gateway 源码（FastAPI + SQLite 盲中转）与 Nginx 反代示例。
+- 共享版小程序请求路径统一为 `/api/v1/plugin/AgentTrustRelay/*`。
+
+## AgentTrustRelay v0.1.0
+
+- 初始版本：端到端加密（NaCl box）WSS 连接器、微信扫码配对、本地 API/SSE 转发。

@@ -1,0 +1,17 @@
+{
+  "AgentTrustRelay": {
+    "name": "微信互联中转",
+    "description": "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。",
+    "labels": "工具,微信,中转",
+    "version": "1.0.0",
+    "icon": "agenttrustrelay.png",
+    "author": "chendouzi",
+    "level": 1,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v0.1.0": "初始版本：端到端加密（NaCl box）WSS 连接器、微信扫码配对、本地 API/SSE 转发",
+      "v0.2.0": "绑定二维码每次随机生成确认安全码；Gateway 侧 confirm_code",
+      "v1.0.0": "集成 AgentTrust 全部能力：授信名单/校验、通知聚合、微信订阅消息推送、站点状态/签到/刷新/保号（内置规则与自建签到实例）、插件管理、系统状态、网络检测；小程序请求路径统一为 AgentTrustRelay"
+    }
+  }
+}
