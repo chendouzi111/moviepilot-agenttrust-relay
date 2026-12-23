@@ -130,7 +130,7 @@ class TrustApiMixin:
     _DATA_QUOTA = "wx_quota"
     _DATA_CURSOR = "wx_cursor"
 
-    def get_command() -> List[Dict[str, Any]]:
+    def get_command(self) -> List[Dict[str, Any]]:
         """返回插件远程命令列表（本插件不提供命令）。"""
         return []
 

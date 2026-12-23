@@ -46,7 +46,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联中转"
     plugin_desc = "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.1.0"
+    plugin_version = "1.1.1"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -70,6 +70,18 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
         if not config:
             self.init_trust_config({})
             return
+        legacy_wx_keys = [
+            key for key in ("wechat_appid", "wechat_appsecret", "wechat_template_id", "wechat_state")
+            if key in config
+        ]
+        if legacy_wx_keys:
+            clean_config = {key: value for key, value in config.items() if key not in legacy_wx_keys}
+            try:
+                self.update_config(clean_config)
+                logger.info(f"微信互联中转：已从插件配置移除旧版微信密钥项 {legacy_wx_keys}")
+            except Exception as error:  # noqa: BLE001
+                logger.warning(f"微信互联中转：清理旧版微信配置失败：{error}")
+            config = clean_config
         self._enabled = bool(config.get("enabled"))
         self._gateway_url = str(config.get("gateway_url") or "").strip()
         self._site_name = str(config.get("site_name") or "").strip()[:64]
