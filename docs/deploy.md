@@ -21,7 +21,11 @@
 ```dotenv
 RELAY_WX_APPID=wx你的小程序AppID
 RELAY_WX_SECRET=你的小程序AppSecret
+RELAY_WX_TEMPLATE_ID=你的订阅消息模板ID
+RELAY_WX_STATE=trial
 ```
+
+`RELAY_WX_STATE`：跳转小程序版本，体验版填 `trial`，正式版发布后改成 `formal`。
 
 ### 启动容器
 
@@ -83,7 +87,7 @@ curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=t
 - `gateway_url: wss://relay.example.com/api/relay/connector/ws`
 - `site_name: 我家的 NAS`
 - `trusted_users`：可使用智能体的普通用户
-- 微信推送：`wechat_appid`、`wechat_appsecret`、`wechat_template_id`、`wechat_state`（体验版 `trial` / 正式版 `formal`）
+- 微信推送相关的小程序 AppID / AppSecret / 模板 ID / 跳转版本不在插件里配置，统一在上面 Gateway 的 `.env` 中维护
 
 5. 验证：
 

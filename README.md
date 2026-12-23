@@ -102,9 +102,8 @@ curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=t
 | `gateway_url` | `wss://relay.example.com/api/relay/connector/ws` |
 | `site_name` | 站点显示名称（如 `我家的 NAS`） |
 | `trusted_users` | 可使用智能体的普通用户名单（管理员默认可用） |
-| `wechat_appid` / `wechat_appsecret` | 小程序 AppID / AppSecret（仅推送需要） |
-| `wechat_template_id` | 订阅消息模板 ID |
-| `wechat_state` | 跳转版本：`developer` / `trial` / `formal` |
+
+> 微信小程序 AppID / AppSecret / 订阅消息模板 ID / 跳转版本统一配置在 **Gateway** 的 `.env` 中，插件不再保存这些密钥。
 
 保存后插件页显示「Gateway 连接：已连接」和绑定二维码。
 
@@ -132,7 +131,7 @@ docker pull ghcr.io/chendouzi111/relay-gateway:latest
 核心步骤：
 
 1. 准备一台有公网 IP 的服务器 + 域名 + HTTPS 证书。
-2. 把 `gateway/` 上传到 `/opt/relay-gateway`，写入 `.env`（`RELAY_WX_APPID`、`RELAY_WX_SECRET`）。
+2. 把 `gateway/` 上传到 `/opt/relay-gateway`，写入 `.env`（`RELAY_WX_APPID`、`RELAY_WX_SECRET`、`RELAY_WX_TEMPLATE_ID`、`RELAY_WX_STATE`）。
 3. `docker compose up -d --build`（容器监听 `127.0.0.1:18787`）。
 4. 配置 Nginx 反代（参考 `gateway/nginx-relay.conf`）。
 5. 验证：`curl https://relay.example.com/api/relay/healthz` → `{"ok":true,"sites_online":1}`。

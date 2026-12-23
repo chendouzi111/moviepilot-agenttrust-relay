@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2026-12-24
+
+- 插件升级到 1.1.0：移除 `wechat_appid` / `wechat_appsecret` / `wechat_template_id` / `wechat_state` 配置项；微信绑定与订阅消息推送统一通过 Gateway 接口完成。
+- Gateway 新增 `/api/relay/wx/config`、`/api/relay/wx/bind`、`/api/relay/wx/subscribe/send`（站点凭据鉴权）；新增 `RELAY_WX_TEMPLATE_ID`、`RELAY_WX_STATE` 环境变量。
+
 ## 未发布
 
 - 新增 `POST /api/relay/site/unbind`：小程序可解绑自己的 NAS，网关删除 membership/device 并通知 Connector 移除设备公钥。

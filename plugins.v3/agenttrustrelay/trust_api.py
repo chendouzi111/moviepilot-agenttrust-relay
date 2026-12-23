@@ -54,16 +54,11 @@ class TrustApiMixin:
         if isinstance(raw, str):
             raw = [raw]
         self._trusted = [str(item).strip() for item in raw if str(item).strip()]
-        self._wx_appid = str(cfg.get("wechat_appid") or "").strip()
-        self._wx_secret = str(cfg.get("wechat_appsecret") or "").strip()
-        self._wx_tpl = str(cfg.get("wechat_template_id") or "").strip()
-        state = str(cfg.get("wechat_state") or "trial").strip()
-        self._wx_state = state if state in ("developer", "trial", "formal") else "trial"
-        self._wx_token = ""
-        self._wx_token_exp = 0.0
+        self._wx_gateway_ready = None
+        self._wx_gateway_checked = 0.0
 
     def get_trust_form_fields(self) -> List[dict]:
-        """授信名单与微信推送的表单字段（供子类 get_form 追加）。"""
+        """授信名单表单字段（供子类 get_form 追加）。微信小程序配置统一放在 Gateway，不再由插件保存。"""
         return [
             {
                 "component": "VRow",
@@ -89,82 +84,6 @@ class TrustApiMixin:
                     }
                 ],
             },
-            {
-                "component": "VRow",
-                "content": [
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 12, "md": 6},
-                        "content": [
-                            {
-                                "component": "VTextField",
-                                "props": {
-                                    "model": "wechat_appid",
-                                    "label": "微信小程序 AppID",
-                                    "hint": "用于订阅消息推送，留空则不推送",
-                                    "persistent-hint": True,
-                                },
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 12, "md": 6},
-                        "content": [
-                            {
-                                "component": "VTextField",
-                                "props": {
-                                    "model": "wechat_appsecret",
-                                    "label": "微信小程序 AppSecret",
-                                    "type": "password",
-                                    "hint": "仅保存在插件配置中，用于换取 access_token 与 openid",
-                                    "persistent-hint": True,
-                                },
-                            }
-                        ],
-                    },
-                ],
-            },
-            {
-                "component": "VRow",
-                "content": [
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 12, "md": 8},
-                        "content": [
-                            {
-                                "component": "VTextField",
-                                "props": {
-                                    "model": "wechat_template_id",
-                                    "label": "订阅消息模板 ID",
-                                    "hint": "微信订阅消息模板（新电视剧订阅通知）",
-                                    "persistent-hint": True,
-                                },
-                            }
-                        ],
-                    },
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 12, "md": 4},
-                        "content": [
-                            {
-                                "component": "VSelect",
-                                "props": {
-                                    "model": "wechat_state",
-                                    "label": "跳转版本",
-                                    "hint": "体验版选 trial，正式发布后改 formal",
-                                    "persistent-hint": True,
-                                    "items": [
-                                        {"title": "开发版（developer）", "value": "developer"},
-                                        {"title": "体验版（trial）", "value": "trial"},
-                                        {"title": "正式版（formal）", "value": "formal"},
-                                    ],
-                                },
-                            }
-                        ],
-                    },
-                ],
-            },
         ]
 
     def get_trust_page_components(self) -> List[dict]:
@@ -172,13 +91,13 @@ class TrustApiMixin:
         if not self._enabled:
             return []
         names = "、".join(self._trusted) if self._trusted else "（暂无）"
-        bindings = self._wx_bindings() if self._wx_config_ready() else {}
+        bindings = self._wx_bindings()
         quotas = self._wx_quotas()
         bound_text = "、".join(f"{name}（剩余 {quotas.get(name, 0)} 条）" for name in bindings) or "（暂无绑定）"
         push_text = (
-            f"微信推送已配置：模板 {self._wx_tpl}，跳转版本 {self._wx_state}；已绑定用户：{bound_text}"
+            f"微信推送由 Gateway 统一配置（AppID / AppSecret / 订阅消息模板均保存在 Gateway，插件不保存）；已绑定用户：{bound_text}"
             if self._wx_config_ready()
-            else "微信推送未配置：请填写小程序 AppID / AppSecret / 订阅消息模板 ID。"
+            else "微信推送未就绪：请确认 Gateway 已配置小程序 AppID / AppSecret / 订阅消息模板 ID，且插件已连接 Gateway。"
         )
         return [
             {"component": "VAlert", "props": {"type": "info", "variant": "tonal", "text": f"当前授信用户：{names}"}},
@@ -191,13 +110,9 @@ class TrustApiMixin:
     _enabled = False
     # 授信用户名列表
     _trusted: List[str] = []
-    # 小程序推送配置
-    _wx_appid: str = ""
-    _wx_secret: str = ""
-    _wx_tpl: str = ""
-    _wx_state: str = "trial"
-    _wx_token: str = ""
-    _wx_token_exp: float = 0.0
+    # 微信推送配置由 Gateway 管理，这里只缓存 Gateway 准备状态
+    _wx_gateway_ready: Optional[bool] = None
+    _wx_gateway_checked: float = 0.0
     # 用户相关的通知主题：订阅添加、订阅达成、下载开始
     _NOTIFICATION_TOPICS = (
         "subscribe.added.notification",
@@ -214,8 +129,6 @@ class TrustApiMixin:
     _DATA_BINDINGS = "wx_bindings"
     _DATA_QUOTA = "wx_quota"
     _DATA_CURSOR = "wx_cursor"
-    # 微信接口地址
-    _WX_API = "https://api.weixin.qq.com"
 
     def get_command() -> List[Dict[str, Any]]:
         """返回插件远程命令列表（本插件不提供命令）。"""
@@ -272,18 +185,49 @@ class TrustApiMixin:
                 continue
         return quotas
 
-    def _wx_config_ready(self) -> bool:
-        return bool(self._wx_appid and self._wx_secret and self._wx_tpl)
-
-    def _wx_http_json(self, url: str, payload: Optional[dict] = None, timeout: int = 10) -> dict:
+    def _gateway_request(self, path: str, method: str = "GET", payload: Optional[dict] = None, timeout: int = 8) -> dict:
+        """携带站点凭据调用 Gateway（读取/发送微信相关能力，密钥只保存在 Gateway）。"""
+        if not self._gateway_url:
+            raise RuntimeError("未配置 Gateway 地址")
+        if not self._identity.get("site_id") or not self._identity.get("secret"):
+            self._prepare_identity()
         data = None
-        headers = {}
+        headers = {
+            "X-Site-Id": str(self._identity.get("site_id") or ""),
+            "X-Site-Secret": str(self._identity.get("secret") or ""),
+        }
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-            return json.loads(response.read().decode("utf-8"))
+        request = urllib.request.Request(
+            self._http_base() + path, data=data, headers=headers, method=method
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=timeout) as response:  # noqa: S310
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            try:
+                body = json.loads(error.read().decode("utf-8"))
+                detail = body.get("detail") or body.get("message") or str(error.code)
+            except Exception:
+                detail = str(error.code)
+            raise RuntimeError(str(detail))
+
+    def _wx_config_ready(self) -> bool:
+        if not (self._enabled and self._gateway_url):
+            return False
+        now = time.time()
+        if self._wx_gateway_ready is not None and now - self._wx_gateway_checked < 60:
+            return bool(self._wx_gateway_ready)
+        try:
+            result = self._gateway_request("/api/relay/wx/config", timeout=5)
+            ready = bool((result.get("data") or {}).get("ready"))
+        except Exception:
+            ready = False
+        self._wx_gateway_ready = ready
+        self._wx_gateway_checked = now
+        return ready
 
     def api_wx_bind(
         self,
@@ -297,22 +241,18 @@ class TrustApiMixin:
             return {"success": False, "message": "无效的用户"}
         if not code:
             return {"success": False, "message": "缺少 code"}
-        if not (self._wx_appid and self._wx_secret):
-            return {"success": False, "message": "未配置小程序 AppID / AppSecret"}
-        url = (
-            f"{self._WX_API}/sns/jscode2session?appid={urllib.parse.quote(self._wx_appid)}"
-            f"&secret={urllib.parse.quote(self._wx_secret)}&js_code={urllib.parse.quote(code)}"
-            "&grant_type=authorization_code"
-        )
         try:
-            result = self._wx_http_json(url, timeout=10)
+            result = self._gateway_request(
+                "/api/relay/wx/bind", method="POST", payload={"code": code}, timeout=12
+            )
         except Exception as error:  # noqa: BLE001
-            logger.error(f"智能体授信：微信 code2session 请求失败：{error}")
-            return {"success": False, "message": "微信接口请求失败"}
-        if result.get("errcode"):
-            logger.warning(f"智能体授信：code2session 失败：{result.get('errcode')} {result.get('errmsg')}")
-            return {"success": False, "message": f"微信校验失败（{result.get('errcode')}）"}
-        openid = str(result.get("openid") or "").strip()
+            logger.error(f"智能体授信：通过 Gateway 绑定微信失败：{error}")
+            return {"success": False, "message": f"微信接口请求失败：{error}"}
+        if not result.get("success"):
+            message = str(result.get("detail") or result.get("message") or "微信校验失败")
+            logger.warning(f"智能体授信：Gateway 微信绑定失败：{message}")
+            return {"success": False, "message": message}
+        openid = str((result.get("data") or {}).get("openid") or "").strip()
         if not openid:
             return {"success": False, "message": "未获取到 openid"}
         bindings = self._wx_bindings()
@@ -353,7 +293,7 @@ class TrustApiMixin:
             "data": {
                 "bound": username in bindings,
                 "quota": quotas.get(username, 0),
-                "push_ready": bool(self._enabled and self._wx_config_ready()),
+                "push_ready": bool(self._wx_config_ready()),
             },
         }
 
@@ -1230,44 +1170,24 @@ class TrustApiMixin:
         value = re.sub(r"\s+S\d+(E\d+)?\s*$", "", value).strip()
         return value
 
-    def _wx_get_token(self, force: bool = False) -> str:
-        """获取并缓存小程序 access_token。"""
-        now = time.time()
-        if not force and self._wx_token and now < self._wx_token_exp - 60:
-            return self._wx_token
-        url = (
-            f"{self._WX_API}/cgi-bin/token?grant_type=client_credential"
-            f"&appid={urllib.parse.quote(self._wx_appid)}&secret={urllib.parse.quote(self._wx_secret)}"
-        )
-        result = self._wx_http_json(url, timeout=10)
-        token = str(result.get("access_token") or "")
-        if not token:
-            raise RuntimeError(f"获取 access_token 失败：{result.get('errcode')} {result.get('errmsg')}")
-        self._wx_token = token
-        self._wx_token_exp = now + int(result.get("expires_in") or 7200)
-        return token
-
     def _wx_send_subscribe(self, openid: str, data: Dict[str, Any], retry: bool = True) -> Tuple[int, str]:
-        """调用 subscribeMessage.send 发送一条订阅消息。"""
-        token = self._wx_get_token()
-        url = f"{self._WX_API}/cgi-bin/message/subscribe/send?access_token={urllib.parse.quote(token)}"
-        payload = {
-            "touser": openid,
-            "template_id": self._wx_tpl,
-            "page": "pages/chat/chat",
-            "miniprogram_state": self._wx_state,
-            "lang": "zh_CN",
-            "data": data,
-        }
+        """通过 Gateway 调用微信订阅消息接口（AppID / AppSecret / 模板均在 Gateway）。"""
         try:
-            result = self._wx_http_json(url, payload=payload, timeout=10)
+            result = self._gateway_request(
+                "/api/relay/wx/subscribe/send",
+                method="POST",
+                payload={"openid": openid, "data": data},
+                timeout=12,
+            )
         except Exception as error:  # noqa: BLE001
             return -1, str(error)
-        code = int(result.get("errcode") or 0)
-        if code in (40001, 42001) and retry:
-            self._wx_get_token(force=True)
-            return self._wx_send_subscribe(openid, data, retry=False)
-        return code, str(result.get("errmsg") or "")
+        if not result.get("success"):
+            return -1, str(result.get("detail") or result.get("message") or "Gateway 推送失败")
+        payload = result.get("data") or {}
+        try:
+            return int(payload.get("errcode") or 0), str(payload.get("errmsg") or "")
+        except (TypeError, ValueError):
+            return -1, "无效的 Gateway 响应"
 
     def _fetch_media_detail(self, media_source: str, media_id: str, type_name: str, cache: Dict[str, Any]) -> Tuple[List[str], float]:
         """通过本机 MP API 查询媒体详情，取主演与评分（带缓存）。"""

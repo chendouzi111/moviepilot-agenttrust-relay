@@ -30,6 +30,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 DB_PATH = os.environ.get("RELAY_DB", os.path.join(os.path.dirname(__file__), "relay.db"))
 WX_APPID = os.environ.get("RELAY_WX_APPID", "")
 WX_SECRET = os.environ.get("RELAY_WX_SECRET", "")
+WX_TEMPLATE_ID = os.environ.get("RELAY_WX_TEMPLATE_ID", "").strip()
+WX_STATE = os.environ.get("RELAY_WX_STATE", "trial").strip() or "trial"
 WX_MOCK = os.environ.get("RELAY_WX_MOCK", "0") in ("1", "true", "yes")
 PUBLIC_BASE_URL = os.environ.get("RELAY_PUBLIC_BASE_URL", "https://relay.example.com")
 SESSION_TTL = int(os.environ.get("RELAY_SESSION_TTL", str(30 * 24 * 3600)))
@@ -190,6 +192,50 @@ async def wx_code_to_openid(code: str) -> str:
     return str(data["openid"])
 
 
+_wx_access_token = ""
+_wx_access_token_exp = 0.0
+_wx_access_token_lock = asyncio.Lock()
+
+
+async def wx_access_token(force: bool = False) -> str:
+    """获取并缓存小程序 access_token（AppID/AppSecret 只保存在 Gateway）。"""
+    global _wx_access_token, _wx_access_token_exp
+    async with _wx_access_token_lock:
+        now = time.time()
+        if not force and _wx_access_token and now < _wx_access_token_exp - 60:
+            return _wx_access_token
+        if not WX_APPID or not WX_SECRET:
+            raise HTTPException(status_code=503, detail="wechat appid/secret not configured")
+        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+            resp = await client.get(
+                "https://api.weixin.qq.com/cgi-bin/token",
+                params={
+                    "grant_type": "client_credential",
+                    "appid": WX_APPID,
+                    "secret": WX_SECRET,
+                },
+            )
+        data = resp.json()
+        token = str(data.get("access_token") or "")
+        if not token:
+            raise HTTPException(
+                status_code=502,
+                detail="get access_token failed: %s %s" % (data.get("errcode"), data.get("errmsg")),
+            )
+        _wx_access_token = token
+        _wx_access_token_exp = now + int(data.get("expires_in") or 7200)
+        return token
+
+
+def auth_site(x_site_id: Optional[str], x_site_secret: Optional[str]) -> sqlite3.Row:
+    if not x_site_id or not x_site_secret:
+        raise HTTPException(status_code=401, detail="missing site credentials")
+    row = db_row("SELECT * FROM sites WHERE site_id=?", (x_site_id,))
+    if not row or row["secret_hash"] != sha256_hex(x_site_secret):
+        raise HTTPException(status_code=401, detail="invalid site credentials")
+    return row
+
+
 def make_qr_data_uri(payload: str) -> str:
     img = qrcode.make(payload, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
     raw = img.to_string()
@@ -273,6 +319,83 @@ async def list_sites(authorization: Optional[str] = Header(None)):
         for r in rows
     ]
     return {"success": True, "data": {"sites": sites}}
+
+
+@app.get("/api/relay/wx/config")
+async def wx_config(
+    x_site_id: Optional[str] = Header(None),
+    x_site_secret: Optional[str] = Header(None),
+):
+    """插件查询 Gateway 的微信推送配置是否就绪（不返回任何密钥）。"""
+    auth_site(x_site_id, x_site_secret)
+    return {
+        "success": True,
+        "data": {
+            "ready": bool(WX_APPID and WX_SECRET and WX_TEMPLATE_ID),
+            "state": WX_STATE if WX_STATE in ("developer", "trial", "formal") else "trial",
+        },
+    }
+
+
+@app.post("/api/relay/wx/bind")
+async def wx_bind(
+    payload: Dict[str, Any],
+    x_site_id: Optional[str] = Header(None),
+    x_site_secret: Optional[str] = Header(None),
+):
+    """插件代用户用 wx.login code 换 openid；AppID/AppSecret 不离开 Gateway。"""
+    auth_site(x_site_id, x_site_secret)
+    code = str(payload.get("code") or "").strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="missing code")
+    openid = await wx_code_to_openid(code)
+    return {"success": True, "data": {"openid": openid}}
+
+
+@app.post("/api/relay/wx/subscribe/send")
+async def wx_subscribe_send(
+    payload: Dict[str, Any],
+    x_site_id: Optional[str] = Header(None),
+    x_site_secret: Optional[str] = Header(None),
+):
+    """插件请求发送微信订阅消息；模板 ID、跳转版本、access_token 都由 Gateway 管理。"""
+    auth_site(x_site_id, x_site_secret)
+    if not (WX_APPID and WX_SECRET and WX_TEMPLATE_ID):
+        raise HTTPException(status_code=503, detail="wechat subscribe not configured")
+    openid = str(payload.get("openid") or "").strip()
+    data = payload.get("data")
+    if not openid or not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="missing openid or data")
+    if len(json.dumps(data, ensure_ascii=False)) > 4096:
+        raise HTTPException(status_code=413, detail="subscribe data too large")
+    state = WX_STATE if WX_STATE in ("developer", "trial", "formal") else "trial"
+    body = {
+        "touser": openid,
+        "template_id": WX_TEMPLATE_ID,
+        "page": "pages/chat/chat",
+        "miniprogram_state": state,
+        "lang": "zh_CN",
+        "data": data,
+    }
+    last = {"errcode": -1, "errmsg": ""}
+    for attempt in range(2):
+        token = await wx_access_token(force=attempt == 1)
+        try:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                resp = await client.post(
+                    "https://api.weixin.qq.com/cgi-bin/message/subscribe/send",
+                    params={"access_token": token},
+                    json=body,
+                )
+            result = resp.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"wechat api error: {exc}")
+        code = int(result.get("errcode") or 0)
+        last = {"errcode": code, "errmsg": str(result.get("errmsg") or "")}
+        if code in (40001, 42001) and attempt == 0:
+            continue
+        return {"success": True, "data": last}
+    return {"success": True, "data": last}
 
 
 @app.post("/api/relay/site/unbind")

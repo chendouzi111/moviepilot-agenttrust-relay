@@ -11,6 +11,8 @@ services:
       RELAY_PUBLIC_BASE_URL: https://relay.example.com
       RELAY_WX_APPID: ${RELAY_WX_APPID}
       RELAY_WX_SECRET: ${RELAY_WX_SECRET}
+      RELAY_WX_TEMPLATE_ID: ${RELAY_WX_TEMPLATE_ID}
+      RELAY_WX_STATE: ${RELAY_WX_STATE:-trial}
       RELAY_WX_MOCK: "0"
     volumes:
       - ./data:/data
