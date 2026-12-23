@@ -57,7 +57,7 @@ docker compose up -d
 
 ```bash
 nginx -t && nginx -s reload
-curl https://relay.jyking.top/api/relay/healthz
+curl https://relay.example.com/api/relay/healthz
 # {"ok":true,"sites_online":0}  （NAS 插件连上后 sites_online 变为 1）
 ```
 
@@ -80,7 +80,7 @@ curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=t
 4. 在插件页配置并保存：
 
 - `enabled: true`
-- `gateway_url: wss://relay.jyking.top/api/relay/connector/ws`
+- `gateway_url: wss://relay.example.com/api/relay/connector/ws`
 - `site_name: 我家的 NAS`
 - `trusted_users`：可使用智能体的普通用户
 - 微信推送：`wechat_appid`、`wechat_appsecret`、`wechat_template_id`、`wechat_state`（体验版 `trial` / 正式版 `formal`）

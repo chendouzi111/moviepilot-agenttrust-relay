@@ -99,7 +99,7 @@ curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=t
 | 配置项 | 说明 |
 | --- | --- |
 | `enabled` | 启用插件 |
-| `gateway_url` | `wss://relay.jyking.top/api/relay/connector/ws` |
+| `gateway_url` | `wss://relay.example.com/api/relay/connector/ws` |
 | `site_name` | 站点显示名称（如 `我家的 NAS`） |
 | `trusted_users` | 可使用智能体的普通用户名单（管理员默认可用） |
 | `wechat_appid` / `wechat_appsecret` | 小程序 AppID / AppSecret（仅推送需要） |
@@ -135,7 +135,7 @@ docker pull ghcr.io/chendouzi111/relay-gateway:latest
 2. 把 `gateway/` 上传到 `/opt/relay-gateway`，写入 `.env`（`RELAY_WX_APPID`、`RELAY_WX_SECRET`）。
 3. `docker compose up -d --build`（容器监听 `127.0.0.1:18787`）。
 4. 配置 Nginx 反代（参考 `gateway/nginx-relay.conf`）。
-5. 验证：`curl https://relay.jyking.top/api/relay/healthz` → `{"ok":true,"sites_online":1}`。
+5. 验证：`curl https://relay.example.com/api/relay/healthz` → `{"ok":true,"sites_online":1}`。
 
 详细步骤见 [docs/deploy.md](docs/deploy.md)。
 
