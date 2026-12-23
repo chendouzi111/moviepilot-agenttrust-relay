@@ -1,5 +1,10 @@
 # 更新日志
 
+## 未发布
+
+- 新增 `POST /api/relay/site/unbind`：小程序可解绑自己的 NAS，网关删除 membership/device 并通知 Connector 移除设备公钥。
+- 插件连接器支持处理 `unpair_device` 消息。
+
 ## AgentTrustRelay v1.0.0 (2026-12-23)
 
 - 共享版（方案 C）「微信互联中转」插件 1.0.0：集成原 AgentTrust 全部能力（授信名单/校验、通知聚合、微信订阅消息推送、站点状态/签到/刷新/保号查询、插件管理、系统状态、GitHub 网络检测）。

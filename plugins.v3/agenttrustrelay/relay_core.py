@@ -215,6 +215,13 @@ class RelayConnectorCore:
         mtype = msg.get("type")
         if mtype == "pong":
             return
+        if mtype == "unpair_device":
+            device_id = str(msg.get("device_id") or "")
+            if device_id and device_id in self.devices:
+                self.devices.pop(device_id, None)
+                if self.save_devices:
+                    self.save_devices(dict(self.devices))
+            return
         if mtype == "pair_device":
             device_id = str(msg.get("device_id") or "")
             pubkey = str(msg.get("pubkey") or "")

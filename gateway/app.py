@@ -275,6 +275,34 @@ async def list_sites(authorization: Optional[str] = Header(None)):
     return {"success": True, "data": {"sites": sites}}
 
 
+@app.post("/api/relay/site/unbind")
+async def site_unbind(payload: Dict[str, Any], authorization: Optional[str] = Header(None)):
+    """小程序解绑当前微信号下的某个 NAS：撤销网关绑定并通知 Connector 移除设备公钥。"""
+    openid = get_openid(authorization)
+    site_id = str(payload.get("site_id") or "").strip()
+    if not site_id:
+        raise HTTPException(status_code=400, detail="missing site_id")
+    with _lock:
+        db = _db()
+        rows = db.execute(
+            "SELECT device_id FROM devices WHERE openid=? AND site_id=? AND revoked=0",
+            (openid, site_id),
+        ).fetchall()
+        device_ids = [r["device_id"] for r in rows]
+        db.execute("DELETE FROM devices WHERE openid=? AND site_id=?", (openid, site_id))
+        db.execute("DELETE FROM memberships WHERE openid=? AND site_id=?", (openid, site_id))
+    if site_id in sites_ws:
+        for device_id in device_ids:
+            try:
+                await ws_send(site_id, {"type": "unpair_device", "device_id": device_id})
+            except Exception:  # noqa: BLE001
+                pass
+    return {
+        "success": True,
+        "data": {"site_id": site_id, "removed_devices": len(device_ids)},
+    }
+
+
 @app.post("/api/relay/site/pair/create")
 async def site_pair_create(
     x_site_id: Optional[str] = Header(None),
