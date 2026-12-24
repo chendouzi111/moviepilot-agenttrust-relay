@@ -1,202 +1,103 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="AgentTrustRelay 微信互联基础版" width="100%">
-</p>
+# AgentTrustRelayStd · 微信互联基础版
 
-<h1 align="center">AgentTrustRelay · 微信互联基础版</h1>
+MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gateway 源码。为「MP小程序公共版」提供无公网 IP、端到端加密的小程序接入：NAS 插件主动出站 WSS 连接 Gateway，小程序只访问 Gateway。
 
-<p align="center">
-  MoviePilot v3 插件 + Relay Gateway：端到端加密中转，普通用户无公网 IP / 无域名也能用小程序访问家里的 MoviePilot
-</p>
+## 版本与定位
 
-<p align="center">
-  <img src="assets/icon.png" width="88" alt="AgentTrustRelay logo">
-</p>
-
-<p align="center">
-  <a href="#这是什么">这是什么</a> ·
-  <a href="#架构">架构</a> ·
-  <a href="#功能特性">功能特性</a> ·
-  <a href="#安装插件">安装插件</a> ·
-  <a href="#部署-gateway">部署 Gateway</a> ·
-  <a href="#隐私与安全">隐私与安全</a> ·
-  <a href="docs/deploy.md">部署指南</a> ·
-  <a href="https://github.com/chendouzi111/mp-miniapp-public">MP小程序公共版仓库 ↗</a>
-</p>
-
----
-
-## 这是什么
-
-**AgentTrustRelayStd（微信互联基础版）** 是MP小程序公共版 [MP小程序公共版](https://github.com/chendouzi111/mp-miniapp-public) 的配套 MoviePilot v3 插件，同时本仓库包含云端 **Relay Gateway** 源码。
-
-- **NAS 不需要公网 IP / 域名 / 内网穿透**：插件主动向 Gateway 建立出站 WSS 长连接。
-- **普通用户不需要公网 IP / 域名**：用户只访问 Gateway（HTTPS），由 Gateway 把加密请求经 WSS 转发给 NAS。
-- **端到端加密**：小程序与 NAS 插件之间使用 X25519 + XSalsa20-Poly1305（NaCl box）；Gateway 只转发密文，看不到 MoviePilot 账号密码、JWT、聊天内容、订阅与通知明文。
-- **一个插件提供全部小程序能力**：授信名单/校验、通知聚合、微信订阅消息推送、站点状态/签到/刷新/保号查询、插件管理、系统状态、网络检测、扫码配对与中转连接器。
-- **不依赖其它第三方插件**：保号规则（PTDepilerMp 的规则模块 + 258 个站点规则）已内置；站点签到优先复用已加载的 `PTSiteSignIn`，否则本地自建实例直接执行。
-
-> 早期直连版插件 [AgentTrust](https://github.com/chendouzi111/moviepilot-agenttrust) 与直连版小程序 [moviepilot-agent-miniapp](https://github.com/chendouzi111/moviepilot-agent-miniapp) 已停更，仅保留历史代码。
-
-## 架构
-
-```text
-┌──────────────┐   HTTPS（密文）   ┌──────────────────┐   WSS 出站长连接（密文）   ┌────────────────────┐
-│  微信小程序   │ ───────────────▶ │  Relay Gateway   │ ◀──────────────────────── │  NAS：AgentTrustRelayStd │
-│ （公共版）    │ ◀─────────────── │ （公网服务器）    │ ────────────────────────▶ │  （本仓库插件）       │
-└──────────────┘  流式 NDJSON 分块  └──────────────────┘                           └─────────┬──────────┘
-                                                                                             │ 127.0.0.1:3000
-                                                                                             ▼
-                                                                                   ┌──────────────────┐
-                                                                                   │ MoviePilot v3    │
-                                                                                   └──────────────────┘
-```
-
-- **Gateway**（`gateway/`）：FastAPI + SQLite 盲中转，只保存站点/设备公钥、openid、会话 token hash 等元数据。
-- **插件**（`plugins.v3/agenttrustrelaystd/`）：出站 WSS 连接器 + 配对 + 全部管理 API。
-- **小程序**：见 [MP小程序公共版](https://github.com/chendouzi111/mp-miniapp-public)。
+- 当前插件版本：**1.2.0**
+- 配套小程序：`mp-miniapp-public`（MP小程序公共版）
+- 这是「基础版」：不内置 Relay Gateway、不含 ESA 自动配置；适合已有公网 Gateway 服务器的场景。
+- 与「微信互联网关版（AgentTrustRelay）」区别：后者插件内置 Relay Gateway 并可开关阿里云 ESA 自动配置/证书；两者其余小程序能力一致。
+- 与直连版本区别：直连版小程序直接访问 MoviePilot，不需要 Relay Gateway。
 
 ## 功能特性
 
-### 中转与配对
+- **出站 WSS 中转**：无需 NAS 公网 IP/端口映射；Gateway 仅做端到端密文盲转发。
+- **扫码配对**：插件页生成一次性二维码（120 秒有效）与随机「本次安全码」，小程序核对后绑定 `openid ↔ site ↔ device`。
+- **端到端加密**：X25519 + XSalsa20-Poly1305（NaCl box）；私钥只在小程序本地，Gateway 不保存明文。
+- **全部小程序能力**：授信名单/校验、通知聚合、微信订阅消息推送、站点状态/签到/刷新/保号查询、插件启用停用/重载、系统状态、GitHub 网络检测、定时自动签到。
+- **自给自足**：内置 PT 站点保号规则；站点签到优先复用已加载的 `PTSiteSignIn`，否则本地实例直接执行，不依赖其他第三方插件。
+- **已移除旧 openid 迁移**：不再向网关请求旧 openid 解析，也不再保留相关配置/接口。
 
-- 插件页生成一次性绑定二维码（120 秒有效），每次生成随机 `confirm_code`（本次安全码），与小程序扫码后显示的安全码核对。
-- 绑定 `openid ↔ site ↔ device`；小程序只显示该 openid 绑定的站点，不暴露其它站点。
-- 设备 X25519 密钥对；私钥只存小程序本地，公钥经 Gateway 转发给插件。
-- 请求/响应/SSE 流全部端到端加密；Gateway 只转发 `{site_id, device_id, box}`。
-- 连接守护每 30 秒检查连接，断线自动重连。
+## 安装教程
 
-### 小程序管理能力（原 AgentTrust 全部能力）
+### 方式 A：通过索引仓库安装（推荐）
 
-- **授信名单**：`trusted_users` 中的普通用户可使用智能体；管理员（`super_user`）默认放行。
-- **通知聚合**：订阅成功 / 开始下载 / 入库完成，按登录用户聚合，带海报、评分、主演。
-- **微信订阅消息推送**：绑定 openid、记录授权额度（上限 50）、后台扫描 outbox 推送；失败自动刷新 access_token 重试；下载开始事件缺少主演/评分时按片名+年份搜索媒体详情补齐。
-- **站点管理（仅管理员）**：站点状态、站点签到（自给执行）、站点刷新、保号现场查询（内置规则）、GitHub 网络检测。
-- **插件与系统管理（仅管理员）**：已安装插件列表、启用/停用（配置 `enabled` 位，不卸载实例）、重载、系统状态摘要。
+1. MoviePilot 插件市场源添加 `https://github.com/chendouzi111/MoviePilot-Plugins`。
+2. 搜索「微信互联基础版」，安装 `AgentTrustRelayStd`（1.2.0）。
 
-## 安装插件
+### 方式 B：从本仓库安装
 
-### 1. 安装方式
+- 把 `https://github.com/chendouzi111/moviepilot-agenttrust-relay` 加入插件市场源，搜索安装；
+- 或复制 `plugins.v3/agenttrustrelaystd/` 到 MoviePilot 的 `/config/local-plugins/plugins.v3/`，合并 `package.v3.json` 后重载。
 
-本仓库是「微信互联基础版」（`AgentTrustRelayStd`）的独立插件项目仓库，可以直接 `git clone` 或下载源码；也可以把本仓库地址加入 MoviePilot 插件市场安装：
-
-```
-https://github.com/chendouzi111/moviepilot-agenttrust-relay
-```
-
-如果只想像插件市场一样一次看到全部插件（基础版 + 网关版），使用索引仓库：
-
-```
-https://github.com/chendouzi111/MoviePilot-Plugins
-```
-
-### 2. 本地插件仓库（备用）
-
-把 `plugins.v3/agenttrustrelaystd/` 复制到 MoviePilot 的本地插件目录，例如：
-
-```bash
-cp -r plugins.v3/agenttrustrelaystd /config/local-plugins/plugins.v3/
-```
-
-并把 `package.v3.json` 合并进 `/config/local-plugins/package.v3.json`。
-
-### 3. 配置
-
-在 MoviePilot 插件页「微信互联基础版」填写：
+## 配置
 
 | 配置项 | 说明 |
 | --- | --- |
 | `enabled` | 启用插件 |
-| `gateway_url` | `relay.example.com`（只填域名，自动识别独立网关/插件版网关） |
-| `site_name` | 站点显示名称（如 `我家的 NAS`） |
-| `trusted_users` | 可使用智能体的普通用户名单（管理员默认可用） |
+| `gateway_url` | 外部网关域名/地址（如 `relay.example.com`；自动识别独立网关或插件版网关） |
+| `site_name` | 站点显示名称（非空且全局唯一） |
+| `auto_signin_enabled/date/time` | 定时自动站点签到（可选） |
+| `trusted_users` | 可使用智能体的普通用户（管理员默认可用） |
 
-> 微信小程序 AppID / AppSecret / 订阅消息模板 ID / 跳转版本统一配置在 **Gateway** 的 `.env` 中，插件不再保存这些密钥。
+微信小程序 AppID/AppSecret/订阅消息模板/公开地址由 Gateway 统一配置（Gateway `.env` 或 `/admin` 覆盖），插件不保存这些密钥。
 
-保存后插件页显示「Gateway 连接：已连接」和绑定二维码。
+## 使用教程
 
-> MP小程序公共版只需要本插件；`AgentTrust`、`PTSiteSignIn`、`PTDepilerMp` 可以停用。
+1. 按 `docs/deploy.md` 部署 Relay Gateway（`gateway/` 目录含 Dockerfile、docker-compose、nginx 示例）。
+2. 安装并配置插件：填写网关域名与站点名称，启用插件。
+3. 插件页「微信互联基础版」打开绑定二维码，打开「MP小程序公共版」扫码、核对安全码并绑定。
+4. 小程序选择 NAS → MoviePilot 账号登录 → 使用全部功能。
+5. 插件页可查看连接状态、已绑定用户、定时签到状态。
 
-## 部署 Gateway
+详细步骤：[docs/install.md](docs/install.md)、[docs/usage.md](docs/usage.md)。
 
-`gateway/` 目录包含完整源码与部署文件：
+## 项目架构
 
-- `app.py`：FastAPI 网关（微信登录、站点绑定、配对、E2E RPC、WSS 连接器、健康检查）
-- `requirements.txt`、`Dockerfile`、`docker-compose.yml`
-- `nginx-relay.conf`：Nginx 反代示例（WebSocket Upgrade、关闭 RPC 缓冲、TLS）
-- `README.md`：接口与环境变量说明
-
-### 预构建镜像（可选）
-
-本仓库已通过 GitHub Actions 自动构建并发布 Gateway 镜像（公开可拉取）：
-
-```bash
-docker pull ghcr.io/chendouzi111/relay-gateway:latest
+```text
+MP小程序公共版 ──HTTPS(密文)──▶ Relay Gateway（公网服务器） ◀──WSS 出站(密文)── 本插件连接器 ──▶ MoviePilot 3000
 ```
 
-使用镜像时，把 `docker-compose.yml` 里的 `build: .` 换成 `image: ghcr.io/chendouzi111/relay-gateway:latest` 即可，无需在服务器上构建。当前服务器上的 `relay-gateway` 容器就是用 `gateway/` 的 Dockerfile 本地构建运行的，两种方式等价。
+```text
+plugins.v3/agenttrustrelaystd/
+├─ __init__.py       插件生命周期、连接器、网关识别、API 路由
+├─ trust_api.py      授信/通知/微信绑定/站点/插件/系统等共享 API 实现
+├─ relay_core.py     端到端加密 WSS 连接器
+├─ gateway_detect.py 网关域名自动识别（独立网关/插件版网关）
+├─ selfservice.py    站点签到/保号自给执行
+├─ vendor/           内置依赖
+└─ deps/             内置保号规则
+gateway/             Relay Gateway 独立部署源码（FastAPI + SQLite）
+docs/                安装/使用/接口/架构/版本文档
+```
 
-核心步骤：
+连接架构与安全模型：[docs/architecture.md](docs/architecture.md)。
 
-1. 准备一台有公网 IP 的服务器 + 域名 + HTTPS 证书。
-2. 把 `gateway/` 上传到 `/opt/relay-gateway`，写入 `.env`（`RELAY_WX_APPID`、`RELAY_WX_SECRET`、`RELAY_WX_TEMPLATE_ID`、`RELAY_WX_STATE`、`RELAY_PUBLIC_BASE_URL`；首次打开管理页可直接创建管理员账号密码，无需把密码写进 env）。
-3. `docker compose up -d --build`（容器监听 `127.0.0.1:18787`）。
-4. 配置 Nginx 反代（参考 `gateway/nginx-relay.conf`）。
-5. 验证：`curl https://relay.example.com/api/relay/healthz` → `{"ok":true,"sites_online":1}`。
+## 接口文档
 
-详细步骤见 [docs/deploy.md](docs/deploy.md)。
+插件 API（`/api/v1/plugin/AgentTrustRelayStd/*`）和 Gateway API 详见 [docs/api.md](docs/api.md)。
 
-### 网关管理页
+## 版本历史
 
-- 访问 `https://<域名>/admin`：首次使用会引导创建管理员账号和密码；账号、密码哈希（scrypt）保存在数据库，之后可在管理页修改账号或密码，不需要在 `.env` 保存明文密码。
-- 默认小程序配置（AppID / AppSecret / 订阅模板 ID / Gateway 公开地址）只有一份：默认使用部署者 env 配置且管理页不回显；填入他人的小程序信息后才覆盖默认配置，覆盖后除 AppSecret 外均明文显示，清空并保存可恢复默认。
-- 不区分小程序跳转版本，管理页不提供版本配置。
-- 站点授权以列表展示：站点名称、openid、可绑定数、授权状态、用户授权、保存；点击站点可展开其余绑定用户。
-- 第一个绑定用户为站点管理员；后续用户为普通用户，普通用户不能修改可绑定数，只能设置用户授权。
-- 站点名称由插件上报并写入数据库，管理页只读，不允许修改；网关对站点名称做非空和全局唯一校验。
-- 新站点使用默认配置时默认「待授权」，可改默认「已授权」；每站点绑定用户上限默认 1。
-- 登录会话为 HttpOnly + Secure + SameSite=Strict 签名 Cookie，12 小时过期；写操作需要 CSRF token；同一 IP 连续失败 5 次锁定 10 分钟；修改密码后旧会话立即失效。
+- **v1.2.0（当前）**：移除 Hub 旧 openid 数据迁移相关调用。
+- v1.1.8：改名「微信互联基础版」；网关地址只需填域名，自动识别独立网关/插件版网关。
+- v1.1.7：优化插件包体积（移除冗余站点规则文件）。
+- v1.1.6：同步 1.1.6：订阅次数上限 200，绑定安全码回传。
+- v1.1.5：同步标准版 1.1.5：连接器上报 plugin_id。
+- v1.1.4：独立插件 ID `AgentTrustRelayStd`，供与全能版同机共存；连接器上报 plugin_id 供小程序选择接口路径。
+- v1.0.0：集成 AgentTrust 全部能力。
+
+完整版本对比：[docs/versions.md](docs/versions.md)。
 
 ## 隐私与安全
 
-- Gateway 只做盲中转：SQLite 只存站点公钥/密钥 hash、openid、设备公钥、会话 token hash；不存 MP 账号密码、JWT、聊天内容、订阅与通知明文。
-- 绑定二维码一次性、120 秒过期；每次随机安全码防伪造。
-- 微信订阅消息推送由 NAS 插件直接调用微信接口（明文片名/主演/评分），不经过 Gateway 存储。
-- 插件内置的 PyNaCl 随包提供（`vendor/nacl/`），不依赖宿主环境安装。
+- Gateway 只保存站点/设备公钥、加密会话/绑定元数据；不保存 MoviePilot 密码、JWT、聊天明文。
+- 仓库不含真实 AppID/AppSecret、域名、模板 ID、API Key 或用户数据。
+- 管理页 `/admin` 采用数据库 scrypt 管理员账号；AppSecret 加密保存、不回显。
 
-## 仓库结构
+## 常见问题
 
-```text
-.
-├─ package.v3.json                 # 插件包元数据（AgentTrustRelayStd 1.1.6）
-├─ plugins.v3/agenttrustrelaystd/
-│  ├─ __init__.py                  # 插件本体（连接器 + 全部管理接口）
-│  ├─ relay_core.py                # WSS 连接器与 E2E 转发核心
-│  ├─ trust_api.py                 # 授信/通知/推送/站点/插件/系统管理 API
-│  ├─ selfservice.py               # 保号（内置规则）/ 签到（自建实例）
-│  ├─ deps/ptdepiler_rules/        # 内置保号规则模块与 258 个站点规则
-│  └─ vendor/nacl/                 # 随包 PyNaCl
-├─ gateway/                        # Relay Gateway（FastAPI + SQLite）
-├─ docs/
-│  ├─ deploy.md                    # 部署与联调
-│  └─ api.md                       # 插件与网关接口
-├─ assets/                         # banner / icon
-└─ CHANGELOG.md
-```
-
-## 相关仓库
-
-- 公共版小程序：[chendouzi111/mp-miniapp-public](https://github.com/chendouzi111/mp-miniapp-public)
-- 已停更的直连版插件：[chendouzi111/moviepilot-agenttrust](https://github.com/chendouzi111/moviepilot-agenttrust)
-- 已停更的直连版小程序：[chendouzi111/moviepilot-agent-miniapp](https://github.com/chendouzi111/moviepilot-agent-miniapp)
-
-## 许可证
-
-[MIT](LICENSE)
-
-
-## 中心服务 Hub（可选）
-
-多个网关共享同一个小程序时，可启用 Hub 模式：AppID/AppSecret 只保存在 Hub，网关通过 `gateway_id + gateway_secret` 调 Hub 换取网关专属用户标识 `uid`，订阅消息配额和发送也由 Hub 统一管理。未开启时保持原有单机模式。
-
-- Hub 仓库：https://github.com/chendouzi111/moviepilot-agenttrust-hub
-- 基础版在网关管理页填写 Hub 地址、Gateway ID、Gateway Secret；全能版在插件配置中填写。
+- **二维码不显示**：确认插件 `relay/status` 为 `connected=true`；首次配对需要连接器在线注册站点。
+- **Gateway 502/504**：检查 `/api/relay/healthz` 的 `sites_online` 和 NAS 出站 WSS。
+- **推送失败**：检查 Gateway 小程序配置、模板 ID、用户订阅授权/额度。

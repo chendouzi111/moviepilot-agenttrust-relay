@@ -1,13 +1,7 @@
-# 微信互联基础版
+# 微信互联基础版（AgentTrustRelayStd）
 
-MoviePilot v3 插件：通过 Relay Gateway 端到端加密中转，让MP小程序公共版在无公网 IP 的 NAS 上使用。提供授信名单、通知聚合、微信订阅消息推送、站点状态/签到/保号查询、插件管理、系统状态、网络检测、扫码配对与中转连接器。
+MoviePilot v3 插件：出站 WSS 连接外部 Relay Gateway，为「MP小程序公共版」提供端到端加密中转与全部小程序能力（授信/通知/微信推送/站点/插件/系统管理）。
 
-## 配置项
-
-- 启用插件
-- 站点名称（绑定到 Gateway 后全局唯一）
-- 网关域名（只填域名，例如 relay.example.com；插件自动识别独立网关或插件版网关）
-- 授信用户
-- 定时自动签到（可选：日期留空=每天，时间 HH:MM）
-
-详细的部署说明见仓库根目录 `README.md` 与 `docs/deploy.md`。
+- 配置：`enabled`、`gateway_url`（只需域名，自动识别独立/插件版网关）、`site_name`、`trusted_users`、定时自动签到。
+- 微信配置由 Gateway 统一管理，插件不保存 AppSecret。
+- v1.2.0 起移除旧 openid 数据迁移调用；详细文档见仓库根目录 `README.md` 与 `docs/`。
