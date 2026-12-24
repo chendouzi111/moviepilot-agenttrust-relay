@@ -68,7 +68,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联中转"
     plugin_desc = "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.1.3"
+    plugin_version = "1.1.4"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -758,7 +758,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
                     "props": {"hover": True},
                     "content": [
                         {"component": "thead", "content": [{"component": "tr", "content": [
-                            {"component": "th", "text": "已绑定用户 openid"},
+                            {"component": "th", "text": "已绑定用户标识"},
                             {"component": "th", "text": "角色"},
                             {"component": "th", "text": "用户授权"},
                             {"component": "th", "text": "设备数"},
