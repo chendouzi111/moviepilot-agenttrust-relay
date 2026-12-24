@@ -68,7 +68,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联中转"
     plugin_desc = "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.1.5"
+    plugin_version = "1.1.6"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -693,7 +693,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
                     "props": {
                         "type": "info",
                         "variant": "tonal",
-                        "text": f"请用微信打开「MoviePilot 助手」小程序，点「绑定 NAS」扫描下方二维码。站点指纹：{data.get('share_code') or '-'}；本次安全码：{data.get('confirm_code') or '-'}（每次刷新随机生成，有效期 {data.get('expires_in', 120)} 秒），请与小程序里显示的站点指纹和本次安全码核对一致后确认绑定。",
+                        "text": f"请用微信打开「MoviePilot 助手」小程序，点「绑定 NAS」扫描下方二维码。本次安全码：{data.get('confirm_code') or '-'}（每次刷新随机生成，有效期 {data.get('expires_in', 120)} 秒），请与小程序里显示的安全码核对一致后确认绑定。",
                     },
                 }
             )
