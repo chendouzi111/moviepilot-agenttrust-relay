@@ -1,4 +1,4 @@
-"""AgentTrustRelay：把本机 MoviePilot 通过出站 WSS 长连接接到 Relay Gateway。
+"""AgentTrustRelayStd：标准版共存插件（独立插件 ID），把本机 MoviePilot 通过出站 WSS 长连接接到 Relay Gateway。
 
 - NAS 不需要公网 IP
 - 端到端加密：Gateway 只转发 {site_id, device_id, 密文}；解密只在本插件与小程序之间
@@ -62,17 +62,17 @@ def cron_from_schedule(date_text: str, time_text: str) -> Tuple[str, str]:
     return f"{minute} {hour} * * *", ""
 
 
-class AgentTrustRelay(TrustApiMixin, _PluginBase):
+class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
     """MoviePilot 微信小程序连接器（端到端加密）+ 小程序整套管理能力（授信/通知/推送/站点/插件/系统）。"""
 
-    plugin_name = "微信互联中转"
+    plugin_name = "微信互联中转（标准版）"
     plugin_desc = "共享版小程序配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
     plugin_version = "1.1.6"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
-    plugin_config_prefix = "agenttrustrelay_"
+    plugin_config_prefix = "agenttrustrelaystd_"
     plugin_order = 101
     auth_level = 1
 
@@ -242,7 +242,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
             if self._enabled and self._gateway_url:
                 services.append(
                     {
-                        "id": "AgentTrustRelay.Watchdog",
+                        "id": "AgentTrustRelayStd.Watchdog",
                         "name": "微信互联中转 - 连接守护",
                         "trigger": IntervalTrigger(seconds=30),
                         "func": self._ensure_core,
@@ -252,7 +252,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
             if self._enabled and self._auto_signin_enabled and self._auto_signin_cron:
                 services.append(
                     {
-                        "id": "AgentTrustRelay.AutoSignIn",
+                        "id": "AgentTrustRelayStd.AutoSignIn",
                         "name": "微信互联中转 - 定时自动站点签到",
                         "trigger": IntervalTrigger(seconds=30),
                         "func": self.auto_signin_tick,
@@ -262,7 +262,7 @@ class AgentTrustRelay(TrustApiMixin, _PluginBase):
             if self._enabled and self._gateway_url:
                 services.append(
                     {
-                        "id": "AgentTrustRelay.WxSubscribePush",
+                        "id": "AgentTrustRelayStd.WxSubscribePush",
                         "name": "微信互联中转 - 微信订阅消息推送",
                         "trigger": IntervalTrigger(seconds=15),
                         "func": self.wx_push_pending,

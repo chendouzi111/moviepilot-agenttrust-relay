@@ -27,7 +27,7 @@
 
 ## 这是什么
 
-**AgentTrustRelay（微信互联中转）** 是共享版微信小程序 [moviepilot-relay-miniapp](https://github.com/chendouzi111/moviepilot-relay-miniapp) 的配套 MoviePilot v3 插件，同时本仓库包含云端 **Relay Gateway** 源码。
+**AgentTrustRelayStd（微信互联中转·标准版）** 是共享版微信小程序 [moviepilot-relay-miniapp](https://github.com/chendouzi111/moviepilot-relay-miniapp) 的配套 MoviePilot v3 插件，同时本仓库包含云端 **Relay Gateway** 源码。
 
 - **NAS 不需要公网 IP / 域名 / 内网穿透**：插件主动向 Gateway 建立出站 WSS 长连接。
 - **普通用户不需要公网 IP / 域名**：用户只访问 Gateway（HTTPS），由 Gateway 把加密请求经 WSS 转发给 NAS。
@@ -41,7 +41,7 @@
 
 ```text
 ┌──────────────┐   HTTPS（密文）   ┌──────────────────┐   WSS 出站长连接（密文）   ┌────────────────────┐
-│  微信小程序   │ ───────────────▶ │  Relay Gateway   │ ◀──────────────────────── │  NAS：AgentTrustRelay │
+│  微信小程序   │ ───────────────▶ │  Relay Gateway   │ ◀──────────────────────── │  NAS：AgentTrustRelayStd │
 │ （共享版）    │ ◀─────────────── │ （公网服务器）    │ ────────────────────────▶ │  （本仓库插件）       │
 └──────────────┘  流式 NDJSON 分块  └──────────────────┘                           └─────────┬──────────┘
                                                                                              │ 127.0.0.1:3000
@@ -52,7 +52,7 @@
 ```
 
 - **Gateway**（`gateway/`）：FastAPI + SQLite 盲中转，只保存站点/设备公钥、openid、会话 token hash 等元数据。
-- **插件**（`plugins.v3/agenttrustrelay/`）：出站 WSS 连接器 + 配对 + 全部管理 API。
+- **插件**（`plugins.v3/agenttrustrelaystd/`）：出站 WSS 连接器 + 配对 + 全部管理 API。
 - **小程序**：见 [moviepilot-relay-miniapp](https://github.com/chendouzi111/moviepilot-relay-miniapp)。
 
 ## 功能特性
@@ -77,10 +77,10 @@
 
 ### 1. 放到本地插件仓库
 
-把 `plugins.v3/agenttrustrelay/` 复制到 MoviePilot 的本地插件目录，例如：
+把 `plugins.v3/agenttrustrelaystd/` 复制到 MoviePilot 的本地插件目录，例如：
 
 ```bash
-cp -r plugins.v3/agenttrustrelay /config/local-plugins/plugins.v3/
+cp -r plugins.v3/agenttrustrelaystd /config/local-plugins/plugins.v3/
 ```
 
 并把 `package.v3.json` 合并进 `/config/local-plugins/package.v3.json`（或直接覆盖，如果本地只有这一个插件）。
@@ -88,7 +88,7 @@ cp -r plugins.v3/agenttrustrelay /config/local-plugins/plugins.v3/
 ### 2. 安装 / 重装
 
 ```bash
-curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=true" \
+curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelayStd?force=true" \
   -H "X-API-KEY: <API_TOKEN>"
 ```
 
@@ -160,8 +160,8 @@ docker pull ghcr.io/chendouzi111/relay-gateway:latest
 
 ```text
 .
-├─ package.v3.json                 # 插件包元数据（AgentTrustRelay 1.0.0）
-├─ plugins.v3/agenttrustrelay/
+├─ package.v3.json                 # 插件包元数据（AgentTrustRelayStd 1.1.6）
+├─ plugins.v3/agenttrustrelaystd/
 │  ├─ __init__.py                  # 插件本体（连接器 + 全部管理接口）
 │  ├─ relay_core.py                # WSS 连接器与 E2E 转发核心
 │  ├─ trust_api.py                 # 授信/通知/推送/站点/插件/系统管理 API
