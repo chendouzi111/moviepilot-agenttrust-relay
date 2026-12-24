@@ -75,7 +75,17 @@
 
 ## 安装插件
 
-### 1. 放到本地插件仓库
+### 1. 从插件市场安装
+
+本仓库符合 MoviePilot 插件仓库规范（V3 索引 `package.v3.json` + `plugins.v3/<插件ID小写>/` + `release: true` 发布包）。在 MoviePilot「插件市场」中添加本仓库地址：
+
+```
+https://github.com/chendouzi111/moviepilot-agenttrust-relay
+```
+
+然后搜索 `微信互联中转` 安装 `AgentTrustRelayStd` 即可。也可以在插件设置里把该地址加入 `PLUGIN_MARKET`。
+
+### 2. 放到本地插件仓库（备用）
 
 把 `plugins.v3/agenttrustrelaystd/` 复制到 MoviePilot 的本地插件目录，例如：
 
@@ -85,14 +95,14 @@ cp -r plugins.v3/agenttrustrelaystd /config/local-plugins/plugins.v3/
 
 并把 `package.v3.json` 合并进 `/config/local-plugins/package.v3.json`（或直接覆盖，如果本地只有这一个插件）。
 
-### 2. 安装 / 重装
+### 3. 本地安装 / 重装
 
 ```bash
 curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelayStd?force=true" \
   -H "X-API-KEY: <API_TOKEN>"
 ```
 
-### 3. 配置
+### 4. 配置
 
 在 MoviePilot 插件页「微信互联中转」填写：
 
