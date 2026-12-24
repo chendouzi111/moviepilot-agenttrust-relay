@@ -77,13 +77,20 @@
 
 ### 1. 从插件市场安装
 
-本仓库符合 MoviePilot 插件仓库规范（V3 索引 `package.v3.json` + `plugins.v3/<插件ID小写>/` + `release: true` 发布包）。在 MoviePilot「插件市场」中添加本仓库地址：
+本仓库是统一的 MoviePilot 插件仓库，一个仓库地址同时提供两个插件：
+
+| 插件 ID | 名称 | 说明 |
+| --- | --- | --- |
+| `AgentTrustRelayStd` | 微信互联中转（标准版） | 连接外部 Relay Gateway |
+| `AgentTrustRelay` | 微信互联中转（全能版） | 插件内置 Relay Gateway、阿里云 ESA/DDNS 自动回源 |
+
+在 MoviePilot「插件市场」添加本仓库地址：
 
 ```
 https://github.com/chendouzi111/moviepilot-agenttrust-relay
 ```
 
-然后搜索 `微信互联中转` 安装 `AgentTrustRelayStd` 即可。也可以在插件设置里把该地址加入 `PLUGIN_MARKET`。
+即可看到并安装两个版本。也可以在插件设置里把该地址加入 `PLUGIN_MARKET`。
 
 ### 2. 放到本地插件仓库（备用）
 
