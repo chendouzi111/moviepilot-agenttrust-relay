@@ -41,6 +41,6 @@
       "v0.1.0": "初始版本：端到端加密（NaCl box）WSS 连接器、微信扫码配对、本地 API/SSE 转发"
     },
     "release": true,
-    "plugin_readme": "https://raw.githubusercontent.com/chendouzi111/moviepilot-agenttrust-relay-allinone/main/plugins.v3/agenttrustrelay/README.md"
+    "plugin_readme": "https://raw.githubusercontent.com/chendouzi111/moviepilot-agenttrust-relay/main/plugins.v3/agenttrustrelay/README.md"
   }
 }
