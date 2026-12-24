@@ -9,10 +9,10 @@
     "level": 1,
     "system_version": ">=3.0.0",
     "history": {
-      "v1.1.4": "独立插件 ID AgentTrustRelayStd，供与全能版同机共存；连接器上报 plugin_id 供小程序选择接口路径",
-      "v1.1.5": "同步标准版 1.1.5：连接器上报 plugin_id",
+      "v1.1.7": "优化插件包体积（移除冗余站点规则文件）",
       "v1.1.6": "同步 1.1.6：订阅次数上限 200，绑定安全码回传",
-      "v1.1.7": "优化插件包体积（移除冗余站点规则文件）"
+      "v1.1.5": "同步标准版 1.1.5：连接器上报 plugin_id",
+      "v1.1.4": "独立插件 ID AgentTrustRelayStd，供与全能版同机共存；连接器上报 plugin_id 供小程序选择接口路径"
     },
     "release": true,
     "plugin_readme": "https://raw.githubusercontent.com/chendouzi111/moviepilot-agenttrust-relay/main/plugins.v3/agenttrustrelaystd/README.md"
