@@ -87,7 +87,7 @@ curl -X GET "http://127.0.0.1:3000/api/v1/plugin/install/AgentTrustRelay?force=t
 - `gateway_url: wss://relay.example.com/api/relay/connector/ws`
 - `site_name: 我家的 NAS`
 - `trusted_users`：可使用智能体的普通用户
-- 微信推送相关的小程序 AppID / AppSecret / 模板 ID / 跳转版本不在插件里配置，统一在上面 Gateway 的 `.env` 中维护
+- 微信推送相关的小程序 AppID / AppSecret / 模板 ID / Gateway 公开地址不在插件里配置；默认由 Gateway 的 `.env` 提供，可在管理页填写覆盖（不区分跳转版本）
 
 5. 验证：
 
@@ -96,6 +96,15 @@ curl "http://127.0.0.1:3000/api/v1/plugin/AgentTrustRelay/relay/status" \
   -H "X-API-KEY: <API_TOKEN>"
 # connected=true, site_id=site_xxx, devices=0
 ```
+
+
+## 2.1 网关管理页
+
+- 打开 `https://<Gateway 域名>/admin`：首次访问创建管理员账号密码（scrypt 哈希存数据库），之后可在页内修改账号/密码。
+- 默认小程序配置只有一份，默认使用 Gateway `.env` 且管理页不回显；在管理页填入新值才覆盖，覆盖后除 AppSecret 外均明文显示；清空已覆盖字段并保存恢复默认。
+- 站点授权列表列：站点名称（插件上报、只读）、openid、可绑定数、授权状态、用户授权、保存；点击站点名称展开普通用户子行，普通用户不能改可绑定数。
+- 站点名称必须非空且全局唯一（Gateway + 插件双重校验）；新站点使用默认配置时默认待授权，可在管理页修改默认授权策略、站点授权、openid 授权和每站点绑定上限。
+- 小程序内「网关管理」直接进入原生管理页，不需要 web-view 业务域名；支持按当前选中站点所属网关切换管理地址。
 
 ## 3. 绑定小程序
 
