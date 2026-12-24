@@ -27,7 +27,7 @@
 
 ## 这是什么
 
-**AgentTrustRelayStd（微信互联基础版）** 是MP小程序公共版 [moviepilot-relay-miniapp](https://github.com/chendouzi111/mp-miniapp-public) 的配套 MoviePilot v3 插件，同时本仓库包含云端 **Relay Gateway** 源码。
+**AgentTrustRelayStd（微信互联基础版）** 是MP小程序公共版 [MP小程序公共版](https://github.com/chendouzi111/mp-miniapp-public) 的配套 MoviePilot v3 插件，同时本仓库包含云端 **Relay Gateway** 源码。
 
 - **NAS 不需要公网 IP / 域名 / 内网穿透**：插件主动向 Gateway 建立出站 WSS 长连接。
 - **普通用户不需要公网 IP / 域名**：用户只访问 Gateway（HTTPS），由 Gateway 把加密请求经 WSS 转发给 NAS。
@@ -53,7 +53,7 @@
 
 - **Gateway**（`gateway/`）：FastAPI + SQLite 盲中转，只保存站点/设备公钥、openid、会话 token hash 等元数据。
 - **插件**（`plugins.v3/agenttrustrelaystd/`）：出站 WSS 连接器 + 配对 + 全部管理 API。
-- **小程序**：见 [moviepilot-relay-miniapp](https://github.com/chendouzi111/mp-miniapp-public)。
+- **小程序**：见 [MP小程序公共版](https://github.com/chendouzi111/mp-miniapp-public)。
 
 ## 功能特性
 
@@ -185,7 +185,7 @@ docker pull ghcr.io/chendouzi111/relay-gateway:latest
 
 ## 相关仓库
 
-- 公共版小程序：[chendouzi111/moviepilot-relay-miniapp](https://github.com/chendouzi111/mp-miniapp-public)
+- 公共版小程序：[chendouzi111/mp-miniapp-public](https://github.com/chendouzi111/mp-miniapp-public)
 - 已停更的直连版插件：[chendouzi111/moviepilot-agenttrust](https://github.com/chendouzi111/moviepilot-agenttrust)
 - 已停更的直连版小程序：[chendouzi111/moviepilot-agent-miniapp](https://github.com/chendouzi111/moviepilot-agent-miniapp)
 
