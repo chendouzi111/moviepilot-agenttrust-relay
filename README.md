@@ -1,3 +1,5 @@
+> **仓库地址已按 MoviePilot 惯例改为 [MoviePilot-Plugins](https://github.com/chendouzi111/MoviePilot-Plugins)。请在 MP 插件市场添加 `https://github.com/chendouzi111/MoviePilot-Plugins`；本仓库仅作历史归档。**
+
 <p align="center">
   <img src="assets/banner.svg" alt="AgentTrustRelay 微信互联中转" width="100%">
 </p>
