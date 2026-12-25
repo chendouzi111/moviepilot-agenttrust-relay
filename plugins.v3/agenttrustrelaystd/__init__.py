@@ -73,7 +73,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联标准版"
     plugin_desc = "MP小程序公共版配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.5.0"
+    plugin_version = "1.5.1"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -803,14 +803,14 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 },
             })
             if members:
+                auth_text = {"inherit": "跟随站点", "pending": "待授权", "approved": "允许", "denied": "禁止"}
                 rows = []
                 for member in members:
                     rows.append({
                         "component": "tr",
                         "content": [
                             {"component": "td", "text": str(member.get("openid") or "")},
-                            {"component": "td", "text": "管理员" if member.get("role") == "owner" else "普通用户"},
-                            {"component": "td", "text": str(member.get("auth_status") or "inherit")},
+                            {"component": "td", "text": auth_text.get(str(member.get("auth_status") or "inherit"), "跟随站点")},
                             {"component": "td", "text": str(member.get("devices") or 0)},
                         ],
                     })
@@ -820,7 +820,6 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                     "content": [
                         {"component": "thead", "content": [{"component": "tr", "content": [
                             {"component": "th", "text": "已绑定用户标识"},
-                            {"component": "th", "text": "角色"},
                             {"component": "th", "text": "用户授权"},
                             {"component": "th", "text": "设备数"},
                         ]}]},
