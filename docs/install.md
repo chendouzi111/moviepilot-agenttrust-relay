@@ -7,7 +7,7 @@
 
 ## 2. 部署 Relay Gateway
 
-`gateway/` 目录包含 `app.py`、`requirements.txt`、`Dockerfile`、`docker-compose.yml`、`nginx-relay.conf`、`.env` 示例。
+Relay Gateway 已独立为仓库 https://github.com/chendouzi111/moviepilot-relay-gateway （Docker Compose 推荐 / 本地安装脚本两套方式）。
 
 ```bash
 # 服务器上

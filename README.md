@@ -1,6 +1,6 @@
 # AgentTrustRelayStd · 微信互联标准版
 
-MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gateway 源码。为「MP小程序公共版」提供无公网 IP、端到端加密的小程序接入：NAS 插件主动出站 WSS 连接 Gateway，小程序只访问 Gateway；内置独立站点签到核心与定时签到，不依赖第三方插件。
+MoviePilot v3 插件（ID：`AgentTrustRelayStd`）；Relay Gateway 独立仓库：https://github.com/chendouzi111/moviepilot-relay-gateway。为「MP小程序公共版」提供无公网 IP、端到端加密的小程序接入：NAS 插件主动出站 WSS 连接 Gateway，小程序只访问 Gateway；内置独立站点签到核心与定时签到，不依赖第三方插件。
 
 ## 版本与定位
 
@@ -45,7 +45,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gatew
 
 ## 使用教程
 
-1. 按 `docs/deploy.md` 部署 Relay Gateway（`gateway/` 目录含 Dockerfile、docker-compose、nginx 示例）。
+1. 按独立仓库 `moviepilot-relay-gateway` 部署 Relay Gateway（Docker Compose 推荐或本地安装脚本）。
 2. 安装并配置插件：填写网关域名与站点名称，启用插件。
 3. 插件页「微信互联标准版」打开绑定二维码，打开「MP小程序公共版」扫码、核对安全码并绑定。
 4. 小程序选择 NAS → MoviePilot 账号登录 → 使用全部功能。
@@ -68,7 +68,6 @@ plugins.v3/agenttrustrelaystd/
 ├─ selfservice.py    站点签到/保号自给执行
 ├─ vendor/           内置依赖
 └─ deps/             内置保号规则
-gateway/             Relay Gateway 独立部署源码（FastAPI + SQLite）
 docs/                安装/使用/接口/架构/版本文档
 ```
 

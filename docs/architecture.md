@@ -23,7 +23,6 @@ plugins.v3/agenttrustrelaystd/
 ├─ selfservice.py     站点签到/保号规则自给执行
 ├─ vendor/            内置依赖
 └─ deps/              内置保号规则
-gateway/              Relay Gateway 独立部署源码（app.py、Dockerfile、nginx 配置等）
 docs/                 文档
 ```
 
