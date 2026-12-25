@@ -23,7 +23,7 @@ Gateway 管理页：`https://relay.example.com/admin`（首次创建管理员账
 
 ## 3. 安装插件
 
-1. MoviePilot 插件市场源添加索引仓 `https://github.com/chendouzi111/MoviePilot-Plugins`，搜索「微信互联标准版」安装 `AgentTrustRelayStd` 1.3.1。
+1. MoviePilot 插件市场源添加索引仓 `https://github.com/chendouzi111/MoviePilot-Plugins`，搜索「微信互联标准版」安装 `AgentTrustRelayStd` 1.4.0。
 2. 或把本仓库 `https://github.com/chendouzi111/moviepilot-agenttrust-relay` 加为市场源安装。
 3. 或本地安装：
    ```bash
@@ -38,7 +38,7 @@ Gateway 管理页：`https://relay.example.com/admin`（首次创建管理员账
 | `enabled` | 开 | 启用 |
 | `gateway_url` | `relay.example.com` | 只填域名即可；插件自动探测 `/api/relay/healthz` 或 `/api/v1/plugin/AgentTrustRelay/api/relay/healthz` |
 | `site_name` | 我家的 NAS | 非空且全局唯一 |
-| `trusted_users` | 用户名列表 | 管理员默认可用 |
+| 智能助手权限 | — | 由 MoviePilot 用户管理 → 用户权限 → 智能助手控制 |
 | `auto_signin_*` | 按需 | 定时签到 |
 
 保存后确认插件页连接状态为已连接。若站点尚未授权，在 Gateway `/admin` 的站点授权表中启用。

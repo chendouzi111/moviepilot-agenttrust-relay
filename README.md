@@ -4,7 +4,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）；Relay Gateway 独立仓库
 
 ## 版本与定位
 
-- 当前插件版本：**1.3.1**
+- 当前插件版本：**1.4.0**
 - 配套小程序：`mp-miniapp-public`（MP小程序公共版）
 - 这是「基础版」：不内置 Relay Gateway、不含 ESA 自动配置；适合已有公网 Gateway 服务器的场景。
 - 与「微信互联网关版（AgentTrustRelay）」区别：后者插件内置 Relay Gateway 并可开关阿里云 ESA 自动配置/证书；两者其余小程序能力一致。
@@ -24,7 +24,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）；Relay Gateway 独立仓库
 ### 方式 A：通过索引仓库安装（推荐）
 
 1. MoviePilot 插件市场源添加 `https://github.com/chendouzi111/MoviePilot-Plugins`。
-2. 搜索「微信互联标准版」，安装 `AgentTrustRelayStd`（1.3.1）。
+2. 搜索「微信互联标准版」，安装 `AgentTrustRelayStd`（1.4.0）。
 
 ### 方式 B：从本仓库安装
 
@@ -39,7 +39,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）；Relay Gateway 独立仓库
 | `gateway_url` | 外部网关域名/地址（如 `relay.example.com`；自动识别独立网关或插件版网关） |
 | `site_name` | 站点显示名称（非空且全局唯一） |
 | `auto_signin_enabled/date/time` | 定时自动站点签到（可选） |
-| `trusted_users` | 可使用智能体的普通用户（管理员默认可用） |
+| 智能助手权限 | — | 统一由 MoviePilot 用户管理 → 用户权限 → 智能助手控制 |
 
 微信小程序 AppID/AppSecret/订阅消息模板/公开地址由 Gateway 统一配置（Gateway `.env` 或 `/admin` 覆盖），插件不保存这些密钥。
 
@@ -79,7 +79,8 @@ docs/                安装/使用/接口/架构/版本文档
 
 ## 版本历史
 
-- **v1.3.1（当前）**：插件显示名称修正为「微信互联标准版」。
+- **v1.4.0（当前）**：智能助手权限统一读取 MoviePilot 用户管理 permissions.agent；移除插件内授信用户名单的权限判断，/check 返回官方权限状态。
+- v1.3.1：插件显示名称修正为「微信互联标准版」。
 - v1.3.0：站点签到改为内置独立签到核心，无需安装/配置第三方签到插件，自动签到所有启用站点。
 - v1.2.0：移除 Hub 旧 openid 数据迁移相关调用。
 - v1.1.8：改名「微信互联标准版」；网关地址只需填域名，自动识别独立网关/插件版网关。
