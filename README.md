@@ -1,6 +1,6 @@
 # AgentTrustRelayStd · 微信互联基础版
 
-MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gateway 源码。为「MP小程序公共版」提供无公网 IP、端到端加密的小程序接入：NAS 插件主动出站 WSS 连接 Gateway，小程序只访问 Gateway。
+MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gateway 源码。为「MP小程序公共版」提供无公网 IP、端到端加密的小程序接入：NAS 插件主动出站 WSS 连接 Gateway，小程序只访问 Gateway；内置独立站点签到核心与定时签到，不依赖第三方插件。
 
 ## 版本与定位
 

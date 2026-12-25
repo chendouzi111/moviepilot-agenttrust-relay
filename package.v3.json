@@ -1,7 +1,7 @@
 {
   "AgentTrustRelayStd": {
     "name": "微信互联基础版",
-    "description": "基础版：只填网关域名即可自动识别独立网关或插件版网关，端到端加密连接 Relay Gateway，提供绑定/网关查询/微信登录/多用户绑定/定时签到；独立插件 ID，可与网关版同机共存。",
+    "description": "微信互联基础版：出站 WSS 连接外部 Relay Gateway + 全部小程序能力；内置独立签到引擎与定时自动签到，不依赖第三方插件。",
     "labels": "工具,微信,中转",
     "version": "1.3.0",
     "icon": "agenttrustrelay.png",
