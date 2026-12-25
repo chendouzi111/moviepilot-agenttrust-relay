@@ -41,7 +41,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）；Relay Gateway 独立仓库
 | `auto_signin_enabled/date/time` | 定时自动站点签到（可选） |
 | 智能助手权限 | — | 统一由 MoviePilot 用户管理 → 用户权限 → 智能助手控制 |
 
-微信小程序 AppID/AppSecret/订阅消息模板/公开地址由 Gateway 统一配置（Gateway `.env` 或 `/admin` 覆盖），插件不保存这些密钥。
+**Hub 是必须的**：小程序 AppID/AppSecret/订阅消息模板 ID 只在 Hub 管理页配置；网关管理页只配置 Hub 地址/Gateway ID/Gateway Secret；插件只填写外部网关地址，不保存任何小程序信息。不存在“可选 Hub”或独立模式。
 
 ## 使用教程
 
@@ -96,10 +96,10 @@ docs/                安装/使用/接口/架构/版本文档
 
 - Gateway 只保存站点/设备公钥、加密会话/绑定元数据；不保存 MoviePilot 密码、JWT、聊天明文。
 - 仓库不含真实 AppID/AppSecret、域名、模板 ID、API Key 或用户数据。
-- 管理页 `/admin` 采用数据库 scrypt 管理员账号；AppSecret 加密保存、不回显。
+- 网关管理页 `/admin` 采用数据库 scrypt 管理员账号；只配置 Hub 与站点授权；小程序 AppSecret 只在 Hub 加密保存、不回显。
 
 ## 常见问题
 
 - **二维码不显示**：确认插件 `relay/status` 为 `connected=true`；首次配对需要连接器在线注册站点。
 - **Gateway 502/504**：检查 `/api/relay/healthz` 的 `sites_online` 和 NAS 出站 WSS。
-- **推送失败**：检查 Gateway 小程序配置、模板 ID、用户订阅授权/额度。
+- **推送失败**：检查网关 Hub 配置、Hub 中小程序 AppID/AppSecret/模板 ID、用户订阅授权/额度。

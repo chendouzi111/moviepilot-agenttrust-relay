@@ -16,6 +16,6 @@
 
 - 入口：`https://<gateway>/admin`（小程序内「网关管理」也可打开原生页面）。
 - 管理员：首次 setup 创建账号（scrypt 哈希存 DB），可修改账号密码。
-- 默认小程序配置：默认使用 Gateway `.env`，页面不回显；在管理页填入新值可覆盖；AppSecret 不回显，留空不修改。
+- 中心服务 Hub（必须）：填写 Hub 地址、Gateway ID、Gateway Secret；小程序 AppID/AppSecret/订阅消息模板 ID 只在 Hub 管理页配置；此处不再提供小程序配置项。
 - 站点授权：站点名称、openid、可绑定数、授权状态、用户授权、保存；站点名称由插件上报只读；点击站点展开普通用户子行。
 - 已移除旧 openid 迁移功能。

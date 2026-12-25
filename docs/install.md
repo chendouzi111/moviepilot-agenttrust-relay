@@ -3,7 +3,7 @@
 ## 1. 准备
 
 - MoviePilot v3；一台可公网访问的服务器/域名/HTTPS 证书用于 Relay Gateway（或使用其他已部署的 Relay Gateway）。
-- 小程序 AppID/AppSecret/订阅消息模板 ID 配置在 Gateway 侧。
+- 中心服务 Hub（必须）：小程序 AppID/AppSecret/订阅消息模板 ID 只在 Hub 管理页配置；网关管理页填写 Hub 地址、Gateway ID、Gateway Secret。
 
 ## 2. 部署 Relay Gateway
 
@@ -12,14 +12,14 @@ Relay Gateway 已独立为仓库 https://github.com/chendouzi111/moviepilot-rela
 ```bash
 # 服务器上
 cd /opt/relay-gateway
-cp .env.example .env  # 填写 RELAY_WX_APPID / RELAY_WX_SECRET / RELAY_WX_TEMPLATE_ID 等
+cp .env.example .env  # 填写 RELAY_HUB_URL / RELAY_HUB_GATEWAY_ID / RELAY_HUB_GATEWAY_SECRET 等
 docker compose up -d --build
 # Nginx 反代 /api/relay/ 与 WebSocket /api/relay/connector/ws（见 nginx-relay.conf）
 curl https://relay.example.com/api/relay/healthz
 # 期望 {"ok":true,"sites_online":0}；NAS 插件连接后变为 ≥1
 ```
 
-Gateway 管理页：`https://relay.example.com/admin`（首次创建管理员账号，scrypt 哈希存 SQLite）。
+Gateway 管理页：`https://relay.example.com/admin`（首次创建管理员账号；在其中填写 Hub 地址、Gateway ID、Gateway Secret，Hub 必须配置；不配置小程序信息）。
 
 ## 3. 安装插件
 
