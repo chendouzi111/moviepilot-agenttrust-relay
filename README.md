@@ -4,7 +4,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gatew
 
 ## 版本与定位
 
-- 当前插件版本：**1.2.0**
+- 当前插件版本：**1.3.0**
 - 配套小程序：`mp-miniapp-public`（MP小程序公共版）
 - 这是「基础版」：不内置 Relay Gateway、不含 ESA 自动配置；适合已有公网 Gateway 服务器的场景。
 - 与「微信互联网关版（AgentTrustRelay）」区别：后者插件内置 Relay Gateway 并可开关阿里云 ESA 自动配置/证书；两者其余小程序能力一致。
@@ -16,7 +16,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gatew
 - **扫码配对**：插件页生成一次性二维码（120 秒有效）与随机「本次安全码」，小程序核对后绑定 `openid ↔ site ↔ device`。
 - **端到端加密**：X25519 + XSalsa20-Poly1305（NaCl box）；私钥只在小程序本地，Gateway 不保存明文。
 - **全部小程序能力**：授信名单/校验、通知聚合、微信订阅消息推送、站点状态/签到/刷新/保号查询、插件启用停用/重载、系统状态、GitHub 网络检测、定时自动签到。
-- **自给自足**：内置 PT 站点保号规则；站点签到优先复用已加载的 `PTSiteSignIn`，否则本地实例直接执行，不依赖其他第三方插件。
+- **自给自足**：内置 PT 站点保号规则与完整站点签到核心（`deps/ptsignin_core`），自动签到全部启用的 MoviePilot 站点；不需要安装或配置 `PTSiteSignIn` / `PTDepilerMp` 等第三方插件。
 - **已移除旧 openid 迁移**：不再向网关请求旧 openid 解析，也不再保留相关配置/接口。
 
 ## 安装教程
@@ -24,7 +24,7 @@ MoviePilot v3 插件（ID：`AgentTrustRelayStd`）+ 独立部署的 Relay Gatew
 ### 方式 A：通过索引仓库安装（推荐）
 
 1. MoviePilot 插件市场源添加 `https://github.com/chendouzi111/MoviePilot-Plugins`。
-2. 搜索「微信互联基础版」，安装 `AgentTrustRelayStd`（1.2.0）。
+2. 搜索「微信互联基础版」，安装 `AgentTrustRelayStd`（1.3.0）。
 
 ### 方式 B：从本仓库安装
 
@@ -80,7 +80,8 @@ docs/                安装/使用/接口/架构/版本文档
 
 ## 版本历史
 
-- **v1.2.0（当前）**：移除 Hub 旧 openid 数据迁移相关调用。
+- **v1.3.0（当前）**：站点签到改为内置独立签到核心，无需安装/配置第三方签到插件，自动签到所有启用站点。
+- v1.2.0：移除 Hub 旧 openid 数据迁移相关调用。
 - v1.1.8：改名「微信互联基础版」；网关地址只需填域名，自动识别独立网关/插件版网关。
 - v1.1.7：优化插件包体积（移除冗余站点规则文件）。
 - v1.1.6：同步 1.1.6：订阅次数上限 200，绑定安全码回传。
