@@ -538,7 +538,7 @@ def signin_start(allow_retry: bool = False) -> Tuple[bool, str]:
                 from app.sdk.logging import logger
 
                 ok = sum(1 for x in items if x.get("status") in ("success", "already"))
-                logger.info(f"微信互联基础版：站点签到完成，成功/已签到 {ok}/{len(items)}")
+                logger.info(f"微信互联标准版：站点签到完成，成功/已签到 {ok}/{len(items)}")
             except Exception:  # noqa: BLE001
                 pass
         except Exception as error:  # noqa: BLE001

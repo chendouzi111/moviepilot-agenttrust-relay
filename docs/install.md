@@ -1,4 +1,4 @@
-# 安装教程（微信互联基础版 / AgentTrustRelayStd）
+# 安装教程（微信互联标准版 / AgentTrustRelayStd）
 
 ## 1. 准备
 
@@ -23,7 +23,7 @@ Gateway 管理页：`https://relay.example.com/admin`（首次创建管理员账
 
 ## 3. 安装插件
 
-1. MoviePilot 插件市场源添加索引仓 `https://github.com/chendouzi111/MoviePilot-Plugins`，搜索「微信互联基础版」安装 `AgentTrustRelayStd` 1.3.0。
+1. MoviePilot 插件市场源添加索引仓 `https://github.com/chendouzi111/MoviePilot-Plugins`，搜索「微信互联标准版」安装 `AgentTrustRelayStd` 1.3.1。
 2. 或把本仓库 `https://github.com/chendouzi111/moviepilot-agenttrust-relay` 加为市场源安装。
 3. 或本地安装：
    ```bash

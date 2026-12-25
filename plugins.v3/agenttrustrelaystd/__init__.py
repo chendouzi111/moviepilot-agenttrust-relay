@@ -70,10 +70,10 @@ def cron_from_schedule(date_text: str, time_text: str) -> Tuple[str, str]:
 class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
     """MoviePilot 微信小程序连接器（端到端加密）+ 小程序整套管理能力（授信/通知/推送/站点/插件/系统）。"""
 
-    plugin_name = "微信互联基础版"
+    plugin_name = "微信互联标准版"
     plugin_desc = "MP小程序公共版配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.3.0"
+    plugin_version = "1.3.1"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -121,9 +121,9 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
             clean_config = {key: value for key, value in config.items() if key not in legacy_wx_keys}
             try:
                 self.update_config(clean_config)
-                logger.info(f"微信互联基础版：已从插件配置移除旧版微信密钥项 {legacy_wx_keys}")
+                logger.info(f"微信互联标准版：已从插件配置移除旧版微信密钥项 {legacy_wx_keys}")
             except Exception as error:  # noqa: BLE001
-                logger.warning(f"微信互联基础版：清理旧版微信配置失败：{error}")
+                logger.warning(f"微信互联标准版：清理旧版微信配置失败：{error}")
             config = clean_config
         self._enabled = bool(config.get("enabled"))
         self._gateway_url = str(config.get("gateway_url") or "").strip()
@@ -136,7 +136,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
         if self._auto_signin_enabled:
             cron, err = cron_from_schedule(self._auto_signin_date, self._auto_signin_time)
             if err:
-                logger.warning(f"微信互联基础版：自动签到时间配置无效：{err}")
+                logger.warning(f"微信互联标准版：自动签到时间配置无效：{err}")
             else:
                 self._auto_signin_cron = cron
         self.init_trust_config(config)
@@ -176,7 +176,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
             try:
                 self.save_data("identity", self._identity)
             except Exception as error:  # noqa: BLE001
-                logger.error(f"微信互联基础版：保存站点身份失败：{error}")
+                logger.error(f"微信互联标准版：保存站点身份失败：{error}")
         if not self._identity.get("name"):
             self._identity["name"] = "MoviePilot NAS"
         try:
@@ -190,7 +190,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
         try:
             self.save_data("devices", self._devices)
         except Exception as error:  # noqa: BLE001
-            logger.error(f"微信互联基础版：保存设备列表失败：{error}")
+            logger.error(f"微信互联标准版：保存设备列表失败：{error}")
 
     def _resolve_gateway(self) -> None:
         """只填域名时自动识别独立网关或插件版网关，并缓存 API/WS 地址。"""
@@ -207,17 +207,17 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
             self._gateway_api_base = str(info.get("api_base") or "")
             self._gateway_ws_url = str(info.get("ws_url") or "")
             if self._gateway_detected:
-                logger.info(f"微信互联基础版：已识别网关类型 {self._gateway_mode}，接口 {self._gateway_api_base}")
+                logger.info(f"微信互联标准版：已识别网关类型 {self._gateway_mode}，接口 {self._gateway_api_base}")
             else:
-                logger.warning(f"微信互联基础版：自动识别网关类型失败（{self._gateway_url}），暂按独立网关连接")
+                logger.warning(f"微信互联标准版：自动识别网关类型失败（{self._gateway_url}），暂按独立网关连接")
         except Exception as error:  # noqa: BLE001
-            logger.warning(f"微信互联基础版：网关地址解析失败：{error}")
+            logger.warning(f"微信互联标准版：网关地址解析失败：{error}")
 
     def _start_core(self) -> None:
         if not self._gateway_ws_url and self._gateway_url:
             self._resolve_gateway()
         if not self._gateway_ws_url:
-            logger.warning("微信互联基础版：网关地址无效，跳过连接器启动")
+            logger.warning("微信互联标准版：网关地址无效，跳过连接器启动")
             return
         with self._lock:
             if self._core is not None and self._core.is_alive():
@@ -230,7 +230,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 plugin_id=self.__class__.__name__,
             )
             self._core.start()
-            logger.info(f"微信互联基础版：连接器已启动 site_id={self._core.site_id} 指纹={self._core.share_code}")
+            logger.info(f"微信互联标准版：连接器已启动 site_id={self._core.site_id} 指纹={self._core.share_code}")
 
     def _ensure_core(self) -> None:
         if not (self._enabled and self._gateway_url):
@@ -279,9 +279,9 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
             started, message = _ss.signin_start(False)
             self.save_data("auto_signin_last", key)
             self.save_data("auto_signin_result", {"time": key, "started": bool(started), "message": str(message)})
-            logger.info(f"微信互联基础版：定时自动签到已触发 {key} ({message})")
+            logger.info(f"微信互联标准版：定时自动签到已触发 {key} ({message})")
         except Exception as error:  # noqa: BLE001
-            logger.error(f"微信互联基础版：定时自动签到失败：{error}")
+            logger.error(f"微信互联标准版：定时自动签到失败：{error}")
 
     def get_service(self) -> Optional[List[Dict[str, Any]]]:
         services: List[Dict[str, Any]] = []
@@ -292,7 +292,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 services.append(
                     {
                         "id": "AgentTrustRelayStd.Watchdog",
-                        "name": "微信互联基础版 - 连接守护",
+                        "name": "微信互联标准版 - 连接守护",
                         "trigger": IntervalTrigger(seconds=30),
                         "func": self._ensure_core,
                         "kwargs": {},
@@ -302,7 +302,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 services.append(
                     {
                         "id": "AgentTrustRelayStd.AutoSignIn",
-                        "name": "微信互联基础版 - 定时自动站点签到",
+                        "name": "微信互联标准版 - 定时自动站点签到",
                         "trigger": IntervalTrigger(seconds=30),
                         "func": self.auto_signin_tick,
                         "kwargs": {},
@@ -312,14 +312,14 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 services.append(
                     {
                         "id": "AgentTrustRelayStd.WxSubscribePush",
-                        "name": "微信互联基础版 - 微信订阅消息推送",
+                        "name": "微信互联标准版 - 微信订阅消息推送",
                         "trigger": IntervalTrigger(seconds=15),
                         "func": self.wx_push_pending,
                         "kwargs": {},
                     }
                 )
         except Exception as error:  # noqa: BLE001
-            logger.error(f"微信互联基础版：注册后台服务失败：{error}")
+            logger.error(f"微信互联标准版：注册后台服务失败：{error}")
         return services
 
     def stop_service(self) -> None:

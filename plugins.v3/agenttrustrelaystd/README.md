@@ -1,4 +1,4 @@
-# 微信互联基础版（AgentTrustRelayStd）
+# 微信互联标准版（AgentTrustRelayStd）
 
 MoviePilot v3 插件：出站 WSS 连接外部 Relay Gateway，为「MP小程序公共版」提供端到端加密中转与全部小程序能力（授信/通知/微信推送/站点/插件/系统管理）。
 
