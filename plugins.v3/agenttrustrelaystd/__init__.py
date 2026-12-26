@@ -73,7 +73,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联标准版"
     plugin_desc = "MP小程序公共版配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.5.1"
+    plugin_version = "1.5.2"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -276,7 +276,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 from . import selfservice as _ss
             except Exception:  # pragma: no cover
                 import selfservice as _ss  # type: ignore
-            started, message = _ss.signin_start(False)
+            started, message = _ss.signin_start(False, inst=self)
             self.save_data("auto_signin_last", key)
             self.save_data("auto_signin_result", {"time": key, "started": bool(started), "message": str(message)})
             logger.info(f"微信互联标准版：定时自动签到已触发 {key} ({message})")
