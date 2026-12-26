@@ -73,7 +73,7 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
     plugin_name = "微信互联标准版"
     plugin_desc = "MP小程序公共版配套插件：端到端加密连接 Relay Gateway，并内置授信/通知/微信推送/站点签到保号/插件与系统管理（仅管理员）等全部小程序能力。"
     plugin_icon = "agenttrustrelay.png"
-    plugin_version = "1.5.2"
+    plugin_version = "1.5.3"
     plugin_label = "工具,微信,中转"
     plugin_author = "chendouzi"
     author_url = "https://github.com/chendouzi111"
@@ -584,6 +584,13 @@ class AgentTrustRelayStd(TrustApiMixin, _PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "系统状态摘要（仅管理员）",
+            },
+            {
+                "path": "/admin/logs",
+                "endpoint": self.api_admin_logs,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "读取系统日志（仅管理员）",
             },
             {
                 "path": "/net/check",
